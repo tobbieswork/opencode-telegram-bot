@@ -16,17 +16,19 @@ reproducible; do not silently bump an edition here.
 ## Finding fields supported
 
 A finding carries these fields. This reference fills every one except
-`evidence` and `remediation`, which are author-supplied free text.
+`id`, `location`, `confidence`, `evidence` and `remediation`, which are author-supplied.
 
 | Finding field | Filled by | Section |
 |---|---|---|
-| `id` | Finding author / tool (unique, e.g. `SEC-0001`) | — |
+| `id` | Finding author / tool (unique, `F-001` format, matches the report template) | — |
 | `severity` + `vector` | CVSS v4.0 score + vector string | §1 |
 | `weakness class` | CWE Top 25 (2025) — `CWE-###` | §2 |
 | `risk category` | OWASP Top 10 (2021) — `A##:2021` | §3 |
 | `control gap` | OWASP ASVS 5.0.0 — `v5.0.0-<ch>.<sec>.<req>` | §4 |
-| `test reference` | OWASP WSTG v4.2 — `WSTG-<CAT>-<NN>` | §5 |
-| `evidence` | Finding author (free text) | — |
+| `test reference` | OWASP WSTG v4.2 — `WSTG-<CAT>-<NN>` (empty for SCA) | §5 |
+| `location` | Finding author: `file:line` (static) or endpoint + method (dynamic) | — |
+| `confidence` | Finding author: `confirmed` / `probable` / `needs-review` | — |
+| `evidence` | Finding author: `file:line` excerpt (static); request/response (dynamic); package, installed version, advisory ID and dependency path (SCA); or the code/request showing a control works (positive finding) | — |
 | `remediation` | Finding author (free text) | — |
 
 A finding should cite **at least** one value from each of §1–§5 that applies;
@@ -82,23 +84,33 @@ score, or the base alone.
 
 | Code | Group | Values / notes |
 |---|---|---|
-| `E` | Threat — Exploit Maturity | `X` Not Defined, `U` Unreported, `P` Proof-of-Concept, `A` Attacked. Left at `X` scores as `A` (worst case). |
-| Environmental | Threat / Context | Organization-specific adjustments (e.g. confidentiality requirement). |
-| Supplemental | `A` Automatable, `R` Recovery, `VD` Value Density | Qualitative guidance, not in the numeric base score. |
+| `E` | Threat: Exploit Maturity | `X` Not Defined, `A` Attacked, `P` Proof-of-Concept, `U` Unreported. Left at `X` scores as `A` (worst case). |
+| `CR` `IR` `AR` | Environmental: security requirements | Confidentiality / Integrity / Availability requirement: `X`, `H`, `M`, `L`. |
+| `MAV` `MAC` `MAT` `MPR` `MUI` `MVC` `MVI` `MVA` `MSC` `MSI` `MSA` | Environmental: modified base metrics | Same values as the matching base metric, plus `X` (use base value); `MSI` and `MSA` also allow `S` (Safety). |
+| `S` | Supplemental: Safety | `X`, `N` Negligible, `P` Present |
+| `AU` | Supplemental: Automatable | `X`, `N`, `Y` |
+| `R` | Supplemental: Recovery | `X`, `A` Automatic, `U` User, `I` Irrecoverable |
+| `V` | Supplemental: Value Density | `X`, `D` Diffuse, `C` Concentrated |
+| `RE` | Supplemental: Vulnerability Response Effort | `X`, `L`, `M`, `H` |
+| `U` | Supplemental: Provider Urgency | `X`, `Clear`, `Green`, `Amber`, `Red` |
+
+Supplemental metrics do not change the numeric score. Scores and example vectors
+were computed with the `cvss` Python library (CVSS v4.0) and match the FIRST
+specification's severity table.
 
 ### 1.4 Example vectors (plain-language reading)
 
-1. `CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N` — **Critical (~10.0)**.
+1. `CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N` — **Critical (9.3)**.
    Unauthenticated, network-reachable, low complexity, no prerequisites, no user
    action; full C/I/A impact on the vulnerable system, no confirmed downstream.
    Reads as: *unauthenticated remote code execution / full takeover.*
 
-2. `CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N` — **Medium (~5.x)**.
+2. `CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N` — **Medium (5.3)**.
    Low-privilege (authenticated) attacker over the network, low complexity, only
    a confidentiality leak on the vulnerable system, no integrity/availability and
    no downstream impact. Reads as: *authenticated IDOR / data read.*
 
-3. `CVSS:4.0/AV:N/AC:L/AT:N/PR:H/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N` — **Medium (~5.x)**.
+3. `CVSS:4.0/AV:N/AC:L/AT:N/PR:H/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N` — **Medium (5.1)**.
    High-privilege attacker, network-reachable, low complexity, low C/I impact only
    on the vulnerable system. Reads as: *privilege-escalation with limited damage.*
 
@@ -141,7 +153,28 @@ Fills finding field: **`weakness class`** (the `CWE-###` id).
 | 24 | CWE-639 | Authorization Bypass Through User-Controlled Key | Attacker supplies another user's key/id to bypass authz. | IDOR: swap the user id in the request. |
 | 25 | CWE-770 | Allocation of Resources Without Limits or Throttling | Unbounded resource use. | No rate limit → DoS via request/resource exhaustion. |
 
-> Not every CWE in the list is a *web-app* weakness (CWE-787/416/125/476/121/122
+### 2.1 Supplementary CWEs (outside the Top 25)
+
+The Top 25 does not cover several classes the five disciplines report. Use these
+when the root cause matches; any other CWE is allowed if it is the accurate root cause.
+
+| CWE | Name | Typical finding | Discipline |
+|---|---|---|---|
+| CWE-798 | Use of Hard-coded Credentials | Committed password, API key or token | secrets-config |
+| CWE-259 | Use of Hard-coded Password | Password literal in source or config | secrets-config |
+| CWE-312 | Cleartext Storage of Sensitive Information | Secret or PII stored unencrypted | secrets-config |
+| CWE-319 | Cleartext Transmission of Sensitive Information | HTTP / unencrypted channel | secrets-config |
+| CWE-327 | Use of a Broken or Risky Cryptographic Algorithm | MD5/SHA-1 for passwords, weak TLS | sast, secrets-config |
+| CWE-287 | Improper Authentication | Auth bypass, weak token validation | authn-authz |
+| CWE-613 | Insufficient Session Expiration | Token or session never expires, logout does not invalidate | authn-authz |
+| CWE-614 | Sensitive Cookie Without 'Secure' Attribute | Missing Secure / HttpOnly / SameSite flags | secrets-config |
+| CWE-942 | Permissive Cross-domain Policy with Untrusted Domains | `Access-Control-Allow-Origin: *` with credentials | secrets-config |
+| CWE-1021 | Improper Restriction of Rendered UI Layers (Clickjacking) | Missing `X-Frame-Options` / CSP `frame-ancestors` | secrets-config |
+| CWE-601 | URL Redirection to Untrusted Site ('Open Redirect') | Unvalidated redirect parameter | sast |
+| CWE-1104 | Use of Unmaintained Third Party Components | Abandoned or deprecated dependency | sca |
+| CWE-1395 | Dependency on Vulnerable Third-Party Component | Dependency with a known CVE | sca |
+
+> Not every CWE in the Top 25 list is a *web-app* weakness (CWE-787/416/125/476/121/122
 > are memory-safety, typically in native dependencies reached from the web app).
 > For a pure web finding, pick the CWE that matches the actual root cause, not
 > the nearest-sounding one.
@@ -153,7 +186,8 @@ Fills finding field: **`weakness class`** (the `CWE-###` id).
 Fills finding field: **`risk category`** (`A##:2021`). **Pinned to the 2021 edition.**
 
 **Version:** 2021 edition (pinned). **Source:** https://owasp.org/Top10/
-**Accessed:** 2026-11-29.
+**Accessed:** 2026-11-29. A newer edition may exist; the pin is a deliberate choice for report
+reproducibility. Check https://owasp.org/Top10/ and bump only through a spec change.
 
 | ID | Name | One-line description |
 |---|---|---|
@@ -232,9 +266,9 @@ the finding.
 **Accessed:** 2026-11-29.
 
 Test-reference format: `WSTG-<CAT>-<NN>`, where `<CAT>` is the 4-letter
-category code and `<NN>` is the test number. There is **no** `WSTG-APPH`
-prefix; API testing uses `WSTG-APIT`. Confirm any specific code against the
-official v4.2 checklist (https://wstg.owasp.org/v4.2/) before citing.
+category code and `<NN>` is the test number. Category codes were checked against
+the official v4.2 sources (`INFO CONF IDNT ATHN ATHZ SESS INPV ERRH CRYP BUSL CLNT APIT`).
+Confirm a specific test number at https://wstg.owasp.org/v4.2/ before citing.
 
 ### 5.1 The 12 test-case categories (Chapter 4)
 
@@ -243,14 +277,14 @@ official v4.2 checklist (https://wstg.owasp.org/v4.2/) before citing.
 | 4.1 | Information Gathering (INFO) | Recon: fingerprint server/app/framework, enumerate entry points & architecture. |
 | 4.2 | Configuration and Deployment Management (CONF) | Verify secure production config (headers, methods, HTTP methods, subdomain takeover, cloud storage). |
 | 4.3 | Identity Management (IDNT) | Test role definitions, registration, provisioning, account enumeration. |
-| 4.4 | Authentication (AUTH) | Test authn: credential transport, default creds, lockout, bypass, password policy. |
+| 4.4 | Authentication (ATHN) | Test authn: credential transport, default creds, lockout, bypass, password policy. |
 | 4.5 | Authorization (ATHZ) | Test authz: bypass, privilege escalation, IDOR/BOLA, directory traversal. |
 | 4.6 | Session Management (SESS) | Test sessions: schema, cookie flags, fixation, hijacking, logout, CSRF. |
 | 4.7 | Input Validation (INPV) | Test injection & input handling: XSS, SQLi, command/template injection, SSRF. |
 | 4.8 | Error Handling (ERRH) | Test for improper error handling and stack-trace leakage. |
 | 4.9 | Weak Cryptography (CRYP) | Test for weak/legacy crypto, weak TLS ciphers, unencrypted sensitive data. |
 | 4.10 | Business Logic (BUSL) | Test for business-logic flaws: forged requests, workflow circumvention, upload abuse. |
-| 4.11 | Client-side (CLIE) | Test client-side: DOM XSS, HTML injection, redirects, CORS, clickjacking, websockets. |
+| 4.11 | Client-side (CLNT) | Test client-side: DOM XSS, HTML injection, redirects, CORS, clickjacking, websockets. |
 | 4.12 | API (APIT) | Test API-specific surfaces (e.g. GraphQL). |
 
 ### 5.2 Discipline → WSTG category mapping
@@ -261,9 +295,9 @@ finding cites the specific test id(s) from these groups.
 | Discipline | Primary WSTG category groups | Notes |
 |---|---|---|
 | **sast** | 4.7 Input Validation (INPV), 4.8 Error Handling (ERRH), 4.9 Weak Cryptography (CRYP) | Static analysis maps to weakness classes rather than runtime tests; these are the categories its detections correspond to. |
-| **sca** | 4.2 Configuration and Deployment Management (CONF), 4.12 API (APIT) | Component/dependency risk; also cross-referenced to ASVS V14 / OWASP A06. |
+| **sca** | none (no WSTG equivalent) | WSTG tests running behaviour, not dependency risk. Cite ASVS V15 (dependencies) and OWASP A06 instead; leave `test reference` empty. |
 | **secrets-config** | 4.2 Configuration and Deployment Management (CONF), 4.9 Weak Cryptography (CRYP) | Misconfiguration, leaked secrets, weak/insecure transport. |
-| **authn-authz** | 4.3 Identity Management (IDNT), 4.4 Authentication (AUTH), 4.5 Authorization (ATHZ), 4.6 Session Management (SESS) | The core identity & access-control test groups. |
+| **authn-authz** | 4.3 Identity Management (IDNT), 4.4 Authentication (ATHN), 4.5 Authorization (ATHZ), 4.6 Session Management (SESS) | The core identity & access-control test groups. |
 | **dast** | All of 4.1–4.12 | Dynamic testing exercises the running app across every category; 4.7 (INPV) is the primary injection group. |
 
 > Cross-cutting: a single finding may cite test references from more than one
