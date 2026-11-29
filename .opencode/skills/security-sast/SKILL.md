@@ -79,6 +79,12 @@ discipline that should own the full verification.
 6. If a class yields nothing, say so explicitly ("checked, none found") rather
    than omitting it — coverage is part of the deliverable.
 
+**Enumerate, don't sample (hard rule).** Never enumerate sinks from a
+truncated grep. Count matches first (`| wc -l`); if the list can exceed your
+read window, iterate the **full** match list (paginated if long) or narrow the
+pattern — do not rely on a `head -N` preview. A hit that falls outside the
+window you read is a miss, not a "none found".
+
 ### Data-flow sources (what counts as untrusted)
 HTTP query/body/path params, request headers (incl. custom ones), cookies,
 uploaded file names/contents, message/payload fields, URL fragments a client
@@ -192,23 +198,46 @@ These are structural/logic checks — run them in addition to greps.
    query string), method-override, or path-normalization tricks that let an
    attacker make a protected route match a public rule (CWE-862/284).
    Correct form: exact/anchored match on the **path only** (no query).
-3. **IDOR / BOLA.** Handlers that read a **client-supplied key** (`id`,
-   `userId`, `groupId`, `asg`, `tenant`, `orgId`, path `:id`, `@Args('…')`)
-   and use it to fetch/modify a resource. Verify an **ownership/permission
-   check** ties that resource to the authenticated user. Client-supplied key
-   used without an ownership check = IDOR (CWE-639).
+3. **IDOR / BOLA.** Run this as a **mechanical sweep, not per-class
+   judgment**: first enumerate *every* client-supplied key-like argument —
+   grep `@Args(|@Query(|req.params|req.query|useParams(` (plus `@Param(` /
+   route path params) for names matching
+   `id|asg|userId|groupId|tenant|orgId|accountId|projectId` — then trace
+   **each** into its storage lookup (DB find, cache `get(`, outbound call)
+   and require an **ownership predicate** binding that key to the session
+   principal. A client-supplied key used without an ownership check = IDOR
+   (CWE-639). No per-class judgment before the sweep completes.
 4. **Client-controlled tenancy.** Tenant/organization derived from a
    **header or URL param** (`Organization`, `X-Tenant`, `?tenant=`) and used to
    scope data, with no server-side binding to the session → candidate
    cross-tenant gap (CWE-862/639). Flag as candidate; the server must verify.
+   **Run this on frontend request layers too**, not just servers: a
+   URL-param → `localStorage` → request-header relay is the same shape (e.g.
+   `?callback_tenant=…` seeded into `localStorage`, then injected as an
+   `Organization`/`X-Tenant` header on every GraphQL/REST call). Grep
+   `searchParams.get(` near `tenant|org|realm`, `localStorage.setItem(` near
+   tenant/org keys, and header injection in axios/Apollo clients.
 5. **Client-side-only RBAC.** Permission/role checks implemented **only in the
    client** (route guards / UI state / `withPermission`) with no corresponding
    server-side check → "client-side RBAC is not a security boundary" (CWE-862).
    Flag as candidate; confirm server enforcement (authn-authz owns).
+   **Enumerate the flags, not just the guards**: list every client-computed
+   authorization boolean (`hasApproval`, `isSuperAdmin`,
+   `authorizedApps.includes(…)`, role-membership tests, and membership tests
+   against email/role lists embedded in the client bundle). The class being
+   present is not enough — **each flag is a candidate finding**; one that
+   gates an actual operation (not just UI) is a stronger candidate.
 6. **Cache keyed on a client-controlled value.** A server-side response cache
    keyed on the `Authorization` header or a client-supplied session/tenant id
    that is **not bound to a server-verified identity** → cross-user data leak
-   (CWE-862/284).
+   (CWE-862/284). **Detection recipe (Node/TS):** grep GraphQL/Express config
+   for `responseCachePlugin|sessionId|Cache-Control.*PRIVATE|cache.*key` (and
+   `@CacheControl|CacheControl(` with `PRIVATE` scope); a response-cache dep
+   in the manifest (e.g. `@apollo/server-plugin-response-cache` or an
+   equivalent `cache-manager` setup) triggers this check. For each hit ask:
+   is the cache/isolation key derived from the **server-verified principal**
+   (session id / resolved user id) or from a **client-controllable
+   header/param**? Unauthenticated ⇒ no cache (key must be null/absent).
 
 ### Additional source classes (per conventions.md §2.1)
 Short checks, same confirm-or-drop rule:
