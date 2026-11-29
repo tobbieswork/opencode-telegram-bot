@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.62.2](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.1...opencode-telegram-bot-v1.62.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* skip setModel when the stored model is no longer in the live catalog ([#390](https://github.com/tobbieswork/opencode-telegram-bot/issues/390)) ([8c602d6](https://github.com/tobbieswork/opencode-telegram-bot/commit/8c602d6383f04ae43065113eec6c2b9db948832f))
+
 ## [1.62.1](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.0...opencode-telegram-bot-v1.62.1) (2026-11-29)
 
 
