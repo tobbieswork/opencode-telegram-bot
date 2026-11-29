@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.62.3](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.2...opencode-telegram-bot-v1.62.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* serialize /security run state transitions per run (lost-update race) ([#392](https://github.com/tobbieswork/opencode-telegram-bot/issues/392)) ([b363281](https://github.com/tobbieswork/opencode-telegram-bot/commit/b363281f39447a434f42238459c746f6df29ba1b))
+
 ## [1.62.2](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.1...opencode-telegram-bot-v1.62.2) (2026-11-29)
 
 
