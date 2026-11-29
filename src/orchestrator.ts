@@ -102,6 +102,18 @@ export interface Host {
    * otherwise).
    */
   onSpecCheckpoint?: (workerConv: ConvKey, status: WorkerStatus) => void;
+  /**
+   * T7 (security-team-agent): called when a worker spawned by a /security run
+   * reaches a terminal status (done/failed/stopped) — the run state machine
+   * advances the phase. Fired from setStatus, like onSpecCheckpoint.
+   */
+  onSecurityWorkerFinished?: (workerConv: ConvKey, status: WorkerStatus) => void;
+  /**
+   * T7 (security-team-agent): fired when ANY worker reaches a terminal status
+   * — the /security run queue re-pumps because its queued disciplines compete
+   * for the same per-chat slots as every other worker.
+   */
+  onAnyWorkerFinished?: (workerConv: ConvKey, status: WorkerStatus) => void;
 }
 
 export const MANAGER_AGENT = "tg-manager";
@@ -203,6 +215,12 @@ interface SpawnSpec {
    * would lose its uncommitted work).
    */
   isolate?: boolean;
+  /**
+   * T7 (security-team-agent): set when this worker belongs to a /security run —
+   * the run id, the discipline it runs, and the originating chat (where
+   * progress is posted) + owner uid. Carried onto the worker entry.
+   */
+  securityRun?: { runId: string; discipline: string; conv: ConvKey; uid: number };
   /**
    * S4 (spec Run): set when this worker runs a spec task. Recorded on the
    * worker so the one-running-per-spec guard can release the slot when the
@@ -899,6 +917,7 @@ export class Orchestrator {
       // off mode makes no git call at all (byte-identical).
       fpBase: this.h.cfg.nextSteps && writes ? await gitFingerprint(directory) : undefined,
       specRun: spec.specRun,
+        securityRun: spec.securityRun,
       briefFp: spec.briefFp,
       createdAt: now,
       updatedAt: now,
@@ -1055,6 +1074,14 @@ export class Orchestrator {
    */
   async stopSpecWorker(workerConv: ConvKey): Promise<string> {
     return this.stopWorker(workerConv, false);
+  }
+
+  /**
+   * T7 (security-team-agent): stop a security-run worker (background, no topic
+   * to close, nothing to keep). Same primitive as the spec stop.
+   */
+  async stopSecurityWorker(workerConv: ConvKey): Promise<void> {
+    await this.stopWorker(workerConv, false);
   }
 
   /** S6 (S3.5): how long a redo note stays pending before it is dropped. */
@@ -1240,6 +1267,14 @@ export class Orchestrator {
     // Gated on `changed` so a re-set of the same terminal status never double-posts.
     if (changed && (status === "done" || status === "failed" || status === "stopped") && worker.specRun) {
       void this.postSpecCheckpoint(conv, status).catch((e) => warn("postSpecCheckpoint:", e?.message));
+    }
+    // T7 (security-team-agent): a security-run worker that reached a terminal
+    // status advances the run's phase (gated on `changed` like the checkpoint).
+    if (changed && (status === "done" || status === "failed" || status === "stopped") && worker.securityRun) {
+      void this.h.onSecurityWorkerFinished?.(conv, status);
+    }
+    if (changed && (status === "done" || status === "failed" || status === "stopped")) {
+      void this.h.onAnyWorkerFinished?.(conv, status);
     }
     if (!BUSY.includes(status)) this.clearSchedTimer(conv); // the run this timer guarded is over
     // I5 (B2.5): a background worker has no topic — there is no title to edit.
@@ -1674,7 +1709,7 @@ export class Orchestrator {
     // fingerprint baseline, so the predecessor's unreviewed changes stay
     // reviewable by the replacement.
     this.h.st.set(r.conv, {
-      worker: { ...this.h.st.get(r.conv).worker!, worktree: w.worktree, repoRoot: w.repoRoot, respawnedFrom: w.name, fpBase: w.fpBase, specRun: w.specRun, briefFp: w.briefFp },
+      worker: { ...this.h.st.get(r.conv).worker!, worktree: w.worktree, repoRoot: w.repoRoot, respawnedFrom: w.name, fpBase: w.fpBase, specRun: w.specRun, briefFp: w.briefFp, securityRun: w.securityRun },
     });
     if (w.specRun) {
       // The dead worker's terminal status already released the one-running-per-spec

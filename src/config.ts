@@ -67,6 +67,12 @@ export interface Config {
   managerDir: string;
   /** Max workers per chat that may be busy at once (running or waiting). */
   maxWorkers: number;
+  /**
+   * T7 (security-team-agent): wall-clock budget for a single /security run —
+   * a run still not delivered after this many minutes is failed (its running
+   * workers are stopped). 0/negative is clamped to a minimum of 1 minute.
+   */
+  securityRunMaxMinutes: number;
   /** Git worktree isolation for writing workers: "auto" (when another writer shares the repo), "always", "off". */
   worktreeMode: "auto" | "always" | "off";
   /** Port of the Manager's local MCP bridge (0 = pick a free one). */
@@ -303,6 +309,7 @@ export function loadConfig(root: string): Config {
     browseRoots: [],
     managerDir: resolve(process.env.OPENCODE_TG_MANAGER_DIR?.trim() || resolve(root, "data/manager")),
     maxWorkers: parseIntSetting("OPENCODE_TG_MAX_WORKERS", 5, 1),
+    securityRunMaxMinutes: parseIntSetting("OPENCODE_TG_SECURITY_RUN_MAX_MINUTES", 60, 1),
     worktreeMode: parseWorktreeMode(process.env.OPENCODE_TG_WORKTREE),
     bridgePort: parseIntSetting("OPENCODE_TG_BRIDGE_PORT", 0, 0),
     autoClose: process.env.OPENCODE_TG_AUTO_CLOSE !== "0",

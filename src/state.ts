@@ -91,6 +91,14 @@ export interface WorkerInfo {
    */
   report?: WorkerReport;
   /**
+   * T7 (security-team-agent): set when this worker was spawned by a /security
+   * run — the run it belongs to, the discipline it runs, and the originating
+   * chat (where progress is posted) + owner uid. Drives the security-run
+   * completion hook (Orchestrator.onSecurityWorkerFinished).
+   * Optional → state.json backward compatible (old entries simply lack it).
+   */
+  securityRun?: { runId: string; discipline: string; conv: ConvKey; uid: number };
+  /**
    * T5 (ocr-hardening): the SHA256 fingerprint of this run's inputs (task
    * brief text + worktree spec content + base branch + base HEAD commit),
    * computed at spawn. The re-run guard compares a re-tap's fingerprint
