@@ -9,6 +9,16 @@ import { Bot } from "./bot.js";
 import { log, warn, error } from "./logger.js";
 import { registeredPrefixes } from "./callbacks.js";
 import { configureAudit } from "./audit.js";
+import net from "node:net";
+
+// This machine has no IPv6 route (IPv6 connect → ENETUNREACH). Node's
+// autoSelectFamily (happy-eyeballs, the default for fetch/undici and
+// net.connect) misbehaves when the IPv6 candidate is unreachable: the IPv4
+// candidate then times out even though a plain family:4 connect to the same
+// address succeeds (verified live against api.telegram.org on Node v24.21.0).
+// That silently broke every Telegram CDN file download (getFile → "fetch
+// failed"). Force the traditional single-family behavior for this process.
+net.setDefaultAutoSelectFamily(false);
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
