@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.62.0](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.61.0...opencode-telegram-bot-v1.62.0) (2026-11-29)
+
+
+### Features
+
+* /security DAST phase — target/RoE validation + two-step confirm (security-team-agent T8) ([#386](https://github.com/tobbieswork/opencode-telegram-bot/issues/386)) ([561898a](https://github.com/tobbieswork/opencode-telegram-bot/commit/561898afcf5b1cfeb95f159a888727e826b21b93))
+
 ## [1.61.0](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.60.2...opencode-telegram-bot-v1.61.0) (2026-11-29)
 
 
