@@ -157,15 +157,15 @@ Doc control: version · author · classification · scope
 
 ## 7. Tasks (build plan)
 
-- **T1 Conventions reference** — `docs/security/conventions.md`: CVSS v4.0 bands + vector guide, CWE Top 25, OWASP Top 10 (2021), ASVS 5.0 requirement IDs, WSTG test IDs. *Acceptance: tables complete + each maps to a finding field.*
-- **T2 Report template** — `docs/security/report-template.md` (section 6) + a filled example from one calibration run. *Acceptance: renders the 9 sections; example maps findings to all scoring fields.*
-- **T3 `security-recon` skill** — stack-agnostic recon + threat model. *Acceptance: on a repo it emits stack profile (lang/framework/entry points/db/pm) + attack surface, no repo-specific assumptions.*
-- **T4 Static discipline skills** — `security-sast`, `security-sca`, `security-secrets-config`, `security-authn-authz`. *Acceptance: each reproduces (at least) the findings the two calibration runs found, language/package-manager-aware, secrets redacted.*
-- **T5 `security-scoring` skill** — assign CVSS v4.0 + CWE + OWASP + ASVS + WSTG per finding, dedupe + rank. *Acceptance: every calibration finding gets all five fields, correctly banded.*
-- **T6 `security-report` skill** — assemble the PTES report from scored findings. *Acceptance: output matches the section 6 template, worst finding in exec summary first, all findings evidence-backed.*
-- **T7 Orchestration + `/security` command** — the multi-agent team (recon → parallel static → scoring → report), owner-gated, individual-discipline on demand. *Acceptance: `/security <repo>` runs end-to-end and produces the report; a single discipline can be run on demand.*
-- **T8 `security-dast` skill + DAST orchestration** — discovery + read-only probing, target + RoE gate, isolation, rate limit. *Acceptance: with a target+RoE it probes within scope and emits dynamic findings with request/response evidence; without a target it is cleanly skipped.*
-- **T9 Calibration + validation** — run the full agent on bff-gateway (static + DAST if a target exists) and cadshouse-fe; validate the report against the two manual findings sets. *Acceptance: report reproduces the known criticals/highs and is in the standard format.*
+1. [x] (f439032) **T1 Conventions reference.** `docs/security/conventions.md`: CVSS v4.0 bands + vector guide, CWE Top 25, OWASP Top 10 (2021), ASVS 5.0 requirement IDs, WSTG test IDs. *Acceptance: tables complete + each maps to a finding field.*
+2. [ ] **T2 Report template.** `docs/security/report-template.md` (section 6) + a filled example from one calibration run. *Acceptance: renders the 9 sections; example maps findings to all scoring fields.*
+3. [ ] **T3 `security-recon` skill.** stack-agnostic recon + threat model. *Acceptance: on a repo it emits stack profile (lang/framework/entry points/db/pm) + attack surface, no repo-specific assumptions.*
+4. [ ] **T4 Static discipline skills.** `security-sast`, `security-sca`, `security-secrets-config`, `security-authn-authz`. *Acceptance: each reproduces (at least) the findings the two calibration runs found, language/package-manager-aware, secrets redacted.*
+5. [ ] **T5 `security-scoring` skill.** assign CVSS v4.0 + CWE + OWASP + ASVS + WSTG per finding, dedupe + rank. *Acceptance: every calibration finding gets all five fields, correctly banded.*
+6. [ ] **T6 `security-report` skill.** assemble the PTES report from scored findings. *Acceptance: output matches the section 6 template, worst finding in exec summary first, all findings evidence-backed.*
+7. [ ] **T7 Orchestration + `/security` command.** the multi-agent team (recon → parallel static → scoring → report), owner-gated, individual-discipline on demand. *Acceptance: `/security <repo>` runs end-to-end and produces the report; a single discipline can be run on demand.*
+8. [ ] **T8 `security-dast` skill + DAST orchestration.** discovery + read-only probing, target + RoE gate, isolation, rate limit. *Acceptance: with a target+RoE it probes within scope and emits dynamic findings with request/response evidence; without a target it is cleanly skipped.*
+9. [ ] **T9 Calibration + validation.** run the full agent on bff-gateway (static + DAST if a target exists) and cadshouse-fe; validate the report against the two manual findings sets. *Acceptance: report reproduces the known criticals/highs and is in the standard format.*
 
 ## 8. Calibration (first targets)
 
