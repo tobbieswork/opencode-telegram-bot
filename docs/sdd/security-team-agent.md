@@ -38,15 +38,15 @@ emits a **convention-compliant report** every time, for any repo.
 
 ## 3. World conventions (the standards the report is built on)
 
-The report and scoring cite these current (2026) standards. A reference doc is a
+The report and scoring cite these standards; Task 1 verifies each version against its official source and records it. A reference doc is a
 build artifact (Task 1) holding the full tables; the spec names their role here.
 
 | Standard | Role | Notes |
 |---|---|---|
 | **CVSS v4.0** | Severity scoring | base score 0.0–10.0 + vector string; bands: None 0.0, Low 0.1–3.9, Medium 4.0–6.9, High 7.0–8.9, Critical 9.0–10.0. Supersedes v3.1. |
-| **CWE (Top 25)** | Weakness class per finding | e.g. CWE-79 XSS, CWE-89 SQLi, CWE-862 missing authz, CWE-787 injection, CWE-312/321 hardcoded creds, CWE-611 XXE, CWE-918 SSRF, CWE-639 IDOR. |
-| **OWASP Top 10 (2021)** | Risk category | A01 Access Control … A10 SSRF. |
-| **OWASP ASVS 5.0** (stable, May 2025) | The control the app *should* have met | 17 requirement categories, L1/L2/L3. Frames "what's missing." |
+| **CWE (Top 25)** | Weakness class per finding | e.g. CWE-79 XSS, CWE-89 SQLi, CWE-862 missing authz, CWE-74 injection, CWE-798 hardcoded credentials, CWE-611 XXE, CWE-918 SSRF, CWE-639 IDOR. |
+| **OWASP Top 10 (2021)** | Risk category | A01 Access Control … A10 SSRF. Edition pinned to 2021 for v1; Task 1 records the edition and revisits it if OWASP publishes a newer one. |
+| **OWASP ASVS 5.0** (verify the current stable version in Task 1) | The control the app *should* have met | 17 requirement categories, L1/L2/L3. Frames "what's missing." |
 | **OWASP WSTG** | Test-case taxonomy | Each finding cites the test that found it (e.g. `WSTG-ATHZ-01`). |
 | **PTES** | Engagement phases + report layout | pre-engagement → intel → threat model → vuln analysis → exploitation → post-exploitation → reporting. |
 
@@ -54,7 +54,8 @@ build artifact (Task 1) holding the full tables; the spec names their role here.
 
 ### T0 Scope & rules of engagement
 - T0.1 When a security run is requested for a repo, the system shall record in scope (repo path, optional live target URL), out of scope, environment, constraints (read-only vs dynamic), and the owner allowlist.
-- T0.2 If a DAST target URL is provided, the system shall require a signed **rules-of-engagement** (allowed endpoints/methods, read-only payloads, rate limit, no destructive writes) before any dynamic probing, confirmed via the existing 2-step confirmation flow.
+- T0.2 If a DAST target URL is provided, the system shall require a **rules-of-engagement** (RoE: allowed endpoints/methods, read-only payloads, rate limit, no destructive writes) before any dynamic probing. "Signed" means the owner confirms the RoE text through the existing 2-step confirmation flow; the confirmed RoE, owner ID and timestamp are stored in the report.
+- T0.4 The system shall refuse a DAST target whose host is not on an owner-configured allowlist (`OPENCODE_TG_DAST_HOSTS`), and shall refuse hosts that resolve to production domains listed in `OPENCODE_TG_DAST_DENY`. The allowlist check runs on the resolved address as well as the name, and again on every redirect.
 - T0.3 If no target URL is provided, the system shall run the static disciplines only and note DAST as "not run (no target)."
 
 ### T1 Recon & threat model (stack-agnostic)
@@ -66,7 +67,7 @@ build artifact (Task 1) holding the full tables; the spec names their role here.
 Each discipline is a loadable skill; the manager runs them as workers, in parallel where independent.
 - T2.1 **SAST** — language-aware source analysis: injection, XSS, unsafe deserialization, path traversal, SSRF, command injection, XXE, authz gaps.
 - T2.2 **SCA** — package-manager-aware dependency audit (npm/pip/go/maven/gradle) + supply-chain (broad ranges, deprecated, lockfile drift), using NCM data for severity/known issues.
-- T2.3 **Secrets & config** — committed credentials (values redacted to `<first4>…<last4>` in output), dangerous config, TLS, CORS, security headers.
+- T2.3 **Secrets & config** — committed credentials (values never printed; shown as `<first2>…[len=N]` or a hash prefix), dangerous config, TLS, CORS, security headers.
 - T2.4 **AuthN/AuthZ** — session/token handling, RBAC enforcement (is it actually wired?), IDOR, privilege escalation, login CSRF, logout/session teardown.
 - T2.5 **DAST** (only if T0.2 is satisfied) — auto endpoint discovery (crawl, Swagger/OpenAPI, GraphQL introspection), then read-only active probing (injection, XSS reflection, no-token/low-priv/tampered-token, IDOR, config/headers) at the rate limit in the RoE; no destructive writes.
 
@@ -76,11 +77,13 @@ Each discipline is a loadable skill; the manager runs them as workers, in parall
 
 ### T4 Reporting
 - T4.1 The system shall assemble a single Markdown report using the PTES-structured template (section 6), with a severity histogram in the executive summary and the worst finding named in its first sentences.
-- T4.2 Every finding shall carry file:line (static) or a reproducible request/response (dynamic) evidence; no finding is emitted without evidence.
+- T4.2 Every finding shall carry evidence: file:line (static), a reproducible request/response (dynamic), or for SCA the package, installed version, advisory ID and dependency path. No finding is emitted without evidence. Positive findings (T4.3) cite the file:line or request that shows the control working.
+- T4.4 The report shall be delivered as a file, and sent only to the owner (private chat), never to a group or forum topic. Reports are stored under `data/security-reports/` (gitignored, mode 0600) and kept 30 days unless the owner keeps them.
+- T4.5 Each finding shall carry a confidence (confirmed / probable / needs-review). Findings the owner marks false-positive are recorded with a reason and suppressed on later runs of the same repo.
 - T4.3 The report shall include positive findings (controls that work) and a prioritized remediation roadmap.
 
 ### T5 Retest
-- T5.1 After remediation, the system shall re-run the affected disciplines for a finding and record proof of remediation (or that it persists) in the report.
+- T5.1 After remediation, the system shall re-run only the discipline that produced each selected finding, against the same file/endpoint, and record proof of remediation (or that it persists) in the report. Retest of a DAST finding needs a fresh RoE confirmation.
 
 ### Orchestration (multi-agent)
 - O1 The system shall expose a `/security <repo> [target-url]` command that starts a run.
@@ -90,7 +93,8 @@ Each discipline is a loadable skill; the manager runs them as workers, in parall
 ### Safety
 - S1 `/security` shall be gated to the owner allowlist.
 - S2 Static runs shall be read-only against the target repo (no source/config/lockfile/node_modules edits, no git mutations) except writing the report file.
-- S3 DAST shall run only against the explicitly-provided isolated target, under a signed RoE, in an isolated working dir, with rate limiting and read-only payloads.
+- S3 DAST shall run only against the explicitly-provided isolated target that passes T0.4, under a confirmed RoE, in an isolated working dir, with rate limiting and read-only payloads. Default limits: 5 requests/second, 10 s per request, 30 min per run, hard stop on a 5xx burst (10 in 10 s). The RoE can lower these limits, not raise them.
+- S5 A security run shall count against the bot's dispatch budget (12 per message) and busy-worker cap (default 5). Static disciplines that exceed the free worker slots queue and run as slots free up; the run reports queue time. Per-run budget: 60 min wall clock, set in config.
 - S4 All secret values in any output shall be redacted.
 
 ## 5. Design
@@ -116,7 +120,7 @@ Integrated capability in `opencode-telegram-bot`, no new platform:
 | report | `security-report` | last | assembles the PTES report |
 
 ### DAST design
-- Input: target URL + signed RoE (allowed scope, read-only payloads, rate limit). Confirmed via 2-step flow (S2/S3).
+- Input: target URL (must pass the host allowlist) + confirmed RoE (allowed scope, read-only payloads, rate limit). Confirmed via 2-step flow (T0.2, T0.4, S3).
 - Discovery: crawl + Swagger/OpenAPI + GraphQL introspection (auto, no hardcoded routes).
 - Probes: injection, XSS reflection, authn/authz (no-token/low-priv/tampered-token), IDOR, config/headers.
 - Guardrails: rate-limited, read-only payloads, no destructive writes, isolated working dir, all egress logged.
@@ -171,5 +175,8 @@ Doc control: version · author · classification · scope
 Both are the first runs, not the design constraint — the agent must generalize to any backend repo.
 
 ## 9. Open items (owner)
+- Link the two calibration findings sets (4 criticals on bff-gateway, 1 high on cadshouse-fe) in Section 8 so the T4/T5/T9 acceptance bars can be checked against them.
+- Set `OPENCODE_TG_DAST_HOSTS` / `OPENCODE_TG_DAST_DENY` values (new config; add to README per the doc-sync test when built).
+- Run a mini calibration after T4 (one repo, static only) before T5-T9, so skills are validated early.
 - DAST target(s): a dev/staging URL per repo, provided at run time. (Not a build blocker — DAST is per-run gated.)
 - Confirm the report is Markdown (v1) vs also emitting a client-facing format later.
