@@ -212,6 +212,8 @@ function phasesLabel(run: SecurityRun): string {
 
 export class SecurityRunManager {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Per-run transition chain: one run's state changes never interleave. */
+  private runChains = new Map<string, Promise<void>>();
 
   constructor(private d: SecurityRunDeps) {}
 
@@ -330,13 +332,15 @@ export class SecurityRunManager {
   armTimer(run: SecurityRun): void {
     const existing = this.timers.get(run.runId);
     if (existing) clearTimeout(existing);
-    const ms = Math.max(1, run.maxMinutes) * 60_000;
+    // The budget is counted from startedAt (persisted), not from arm time —
+    // a re-arm after a restart must not silently extend the real budget.
+    const remaining = Math.max(1000, Math.max(1, run.maxMinutes) * 60_000 - (Date.now() - run.startedAt));
     const t = setTimeout(() => {
       this.timers.delete(run.runId);
       const r = this.load(run.runId);
       if (!r || r.phase === "delivered" || r.phase === "failed") return;
       void this.abort(r, `wall-clock budget exceeded (${r.maxMinutes} min)`).catch(() => {});
-    }, ms);
+    }, remaining);
     t.unref?.();
     this.timers.set(run.runId, t);
   }
@@ -419,7 +423,8 @@ export class SecurityRunManager {
       if (run.dispatches >= run.budget) {
         // The run's dispatch budget is the /security analogue of the manager's
         // 12-per-message dispatch budget: exceeding it is a state-machine bug.
-        await this.abort(run, "dispatch budget exceeded (internal error)").catch(() => {});
+        // In-chain (settle / pumpChat): the locked form, not the chained wrapper.
+        await this.abortLocked(run, "dispatch budget exceeded (internal error)").catch(() => {});
         return;
       }
       if (this.d.busy(run.conv) >= this.d.maxWorkers) {
@@ -525,22 +530,42 @@ export class SecurityRunManager {
     for (const r of this.listRuns()) {
       if (chatOf(r.conv) !== chat) continue;
       if (r.phase === "delivered" || r.phase === "failed") continue;
-      await this.pump(r);
+      // Same per-run chain as onWorkerFinished: pump()'s load/mutate/save
+      // must not interleave with the run's worker-finish transitions.
+      const prev = this.runChains.get(r.runId) ?? Promise.resolve();
+      const next = prev.then(async () => {
+        const cur = this.load(r.runId);
+        if (!cur || cur.phase === "delivered" || cur.phase === "failed") return;
+        await this.pump(cur);
+      });
+      this.runChains.set(r.runId, next.catch(() => {}));
+      await next.catch(() => {});
     }
   }
 
   /**
-   * A run worker reached a terminal status (the Orchestrator fires this from
-   * setStatus, like the spec checkpoint). Advances the phase, posts progress,
-   * and dispatches the next wave — or finalizes / fails the run.
+   * A run worker reached a terminal status (the bot fires this from setStatus
+   * when the run worker settles). Enqueued on the run's chain so two
+   * disciplines finishing close together cannot interleave their
+   * load/mutate/save — a lost update would strand the run in its phase until
+   * the wall-clock timer aborts it. The locked body advances the phase,
+   * persists, posts progress, and dispatches the next wave — or finalizes /
+   * fails the run.
    */
   async onWorkerFinished(runId: string, disc: Discipline, status: WorkerStatus): Promise<void> {
+    const prev = this.runChains.get(runId) ?? Promise.resolve();
+    const next = prev.then(() => this.onWorkerFinishedLocked(runId, disc, status));
+    this.runChains.set(runId, next.catch(() => {}));
+    return next;
+  }
+
+  private async onWorkerFinishedLocked(runId: string, disc: Discipline, status: WorkerStatus): Promise<void> {
     const run = this.load(runId);
     if (!run || run.phase === "delivered" || run.phase === "failed") return;
     const now = Date.now();
     // Wall-clock re-check — covers a timer lost across a restart.
     if (now - run.startedAt > run.maxMinutes * 60_000) {
-      await this.abort(run, `wall-clock budget exceeded (${run.maxMinutes} min)`);
+      await this.abortLocked(run, `wall-clock budget exceeded (${run.maxMinutes} min)`);
       return;
     }
     const st = run.disciplines[disc];
@@ -550,8 +575,19 @@ export class SecurityRunManager {
     if (status !== "done") st.error = status === "stopped" ? "stopped" : "worker failed";
     // S5: report how long the discipline waited for a free worker slot.
     const queuedMs = st.startedAt && st.queuedAt ? Math.max(0, st.startedAt - st.queuedAt) : 0;
-    await this.d.send(run.conv, status === "done" ? this.discDoneLine(run, disc, st.startedAt ? now - st.startedAt : 0, queuedMs) : this.discFailedLine(run, disc, st.error)).catch(() => {});
+    const line =
+      status === "done"
+        ? this.discDoneLine(run, disc, st.startedAt ? now - st.startedAt : 0, queuedMs)
+        : this.discFailedLine(run, disc, st.error);
+    // Settle (advance + save) FIRST: the disk write must not be bracketed by
+    // a Telegram RTT, and the line is already computed from the in-memory
+    // state, so the send order does not change what is posted.
     await this.settle(run);
+    await this.d.send(run.conv, line).catch(() => {});
+    // Drop the chain entry once the run is terminal on disk — settle() has
+    // saved, so the disk state is the authoritative one here.
+    const cur = this.load(runId);
+    if (cur && (cur.phase === "delivered" || cur.phase === "failed")) this.runChains.delete(runId);
   }
 
   /** Advance the phase (pure), then act on the new phase. */
@@ -776,11 +812,23 @@ export class SecurityRunManager {
 
 
   // ── abort (wall clock / budget / lost workers) ───────────────────────────
-  private async abort(run: SecurityRun, reason: string): Promise<void> {
-    if (run.phase === "delivered" || run.phase === "failed") return;
-    run.phase = "failed";
-    run.error = reason;
-    for (const d of Object.values(run.disciplines)) {
+  /** Chained per run — safe from any call site (timer, startup recovery). */
+  private abort(run: SecurityRun, reason: string): Promise<void> {
+    const prev = this.runChains.get(run.runId) ?? Promise.resolve();
+    const next = prev.then(() => this.abortLocked(run, reason));
+    this.runChains.set(run.runId, next.catch(() => {}));
+    return next;
+  }
+
+  /** In-chain abort — the caller already holds this run's chain slot. */
+  private async abortLocked(run: SecurityRun, reason: string): Promise<void> {
+    // Re-load: the caller's snapshot may predate a transition that has
+    // already saved (chain tasks run strictly after the earlier one settles).
+    const cur = this.load(run.runId) ?? run;
+    if (cur.phase === "delivered" || cur.phase === "failed") return;
+    cur.phase = "failed";
+    cur.error = reason;
+    for (const d of Object.values(cur.disciplines)) {
       if (d.status === "running" && d.workerConv) {
         await this.d.stop(d.workerConv).catch(() => {});
       }
@@ -790,9 +838,10 @@ export class SecurityRunManager {
         d.finishedAt = d.finishedAt ?? Date.now();
       }
     }
-    this.clearRoeWait(run.runId);
-    this.save(run);
-    await this.d.send(run.conv, this.runFailedLine(run)).catch(() => {});
+    this.clearRoeWait(cur.runId);
+    this.save(cur);
+    await this.d.send(cur.conv, this.runFailedLine(cur)).catch(() => {});
+    this.runChains.delete(run.runId);
   }
 
   // ── recovery (bot startup) ────────────────────────────────────────────────
