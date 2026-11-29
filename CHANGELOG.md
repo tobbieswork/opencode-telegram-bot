@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.62.1](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.0...opencode-telegram-bot-v1.62.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* disable autoSelectFamily — IPv6-unreachable breaks happy-eyeballs fetch ([#388](https://github.com/tobbieswork/opencode-telegram-bot/issues/388)) ([6e0e75d](https://github.com/tobbieswork/opencode-telegram-bot/commit/6e0e75d1629ddbf90921dafc71004f4df4e5505e))
+
 ## [1.62.0](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.61.0...opencode-telegram-bot-v1.62.0) (2026-11-29)
 
 
