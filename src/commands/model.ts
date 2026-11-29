@@ -47,11 +47,31 @@ export async function resolveModel(ctx: BotCtx, state: ChatState, sessionID?: st
   return null;
 }
 
+/**
+ * The live-catalog entry for a model ref — matched by id only (same leniency
+ * as `/model <id>`), so a stale providerID in state never false-positives.
+ * Null when the service no longer offers the model (e.g. retired upstream).
+ */
+export function findInCatalog(models: ModelInfo[], model: { id: string; providerID: string }): ModelInfo | null {
+  return models.find((x) => x.id === model.id) ?? null;
+}
+
 /** Apply the chat's model + effective variant to a session (best-effort, non-fatal). */
 export async function applyModelAndVariant(ctx: BotCtx, sessionID: string, state: ChatState): Promise<void> {
   const model = await resolveModel(ctx, state, sessionID);
   if (!model) return;
   const variant = state.variant ?? ctx.cfg.defaultVariant;
+  // A stored/default model can outlive the service catalog (provider-side
+  // retirement). Applying it would fail every turn and the prompt would then
+  // die with an opaque provider 404 — so skip the doomed setModel and say why.
+  const catalog = typeof ctx.oc.listModels === "function" ? await ctx.oc.listModels().catch(() => null) : null;
+  if (catalog && catalog.length > 0 && !findInCatalog(catalog, model)) {
+    warn(
+      `applyModelAndVariant: model ${model.providerID}/${model.id} no longer in the live catalog ` +
+        "(retired?) — skipping setModel; session keeps its current model; pick a new one with /models",
+    );
+    return;
+  }
   await ctx.oc.setModel(sessionID, { ...model, variant }).catch((e) => warn("applyModelAndVariant:", e?.message));
 }
 
