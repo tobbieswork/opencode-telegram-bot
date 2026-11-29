@@ -213,7 +213,10 @@ export async function handleSecurityConfirm(
   pendingSecs.delete(token); // single-use
   if (messageId) await bot.tg.editMessageReplyMarkup(conv, messageId).catch(() => {});
   const lang = p.lang;
-  // Single scoring/report needs a previous run's outputs on the same target.
+  // Single scoring/report consumes a previous run's outputs on the same
+  // target — resolve them up front; without them the phase has nothing to
+  // score / assemble.
+  let extraInputs: string[] | undefined;
   if (p.discipline === "scoring" || p.discipline === "report") {
     const prev = bot.security.previousRunInputs(p.target, p.discipline);
     if (!prev) {
@@ -229,8 +232,9 @@ export async function handleSecurityConfirm(
         .catch(() => {});
       return;
     }
+    extraInputs = prev.inputs;
   }
-  const res = await bot.security.startRun({ target: p.target, ownerUid: p.uid, conv: p.conv, discipline: p.discipline, lang });
+  const res = await bot.security.startRun({ target: p.target, ownerUid: p.uid, conv: p.conv, discipline: p.discipline, lang, extraInputs });
   if (!res.ok) {
     await bot.sendHtml(conv, esc(res.error)).catch(() => {});
   }

@@ -283,10 +283,17 @@ async function main(): Promise<void> {
     const queued = ["sca", "secrets-config", "authn-authz"].every((d) => run.disciplines[d].status === "queued");
     check("A5: the other 3 statics queued", queued);
     check("A5: queue lines posted (3)", env.sent.filter((s) => s.html.includes("queued")).length === 3);
+    // Backdate sca's queue start so its done line's wait note is measurable.
+    {
+      const r = mgr.load(runId)!;
+      r.disciplines["sca"].queuedAt = Date.now() - 90_000;
+      mgr.save(r);
+    }
     for (const d of ["sast", "sca", "secrets-config", "authn-authz"]) {
       await finish(mgr, env, runId, d);
       run = mgr.load(runId)!;
     }
+    check("A5: done line reports the queue wait", env.sent.some((s) => s.html.includes("sca done") && s.html.includes("90s queued")));
     // After the last static settles, the machine has already dispatched scoring.
     check("A5: all statics ran + scoring dispatched", env.spawned.length === 6 && run.phase === "scoring");
     await finish(mgr, env, runId, "scoring");
@@ -345,6 +352,30 @@ async function main(): Promise<void> {
     const run = mgr.load(runId)!;
     check("A7: single done → delivered", run.phase === "delivered" && run.finalized === true);
     check("A7: output file sent to owner uid", env.docs.length === 1 && env.docs[0].uid === 42 && env.docs[0].path === mgr.outputFile(runId, "sca"));
+  }
+
+  // ── A11: single scoring consumes a previous run's static outputs ─────────
+  {
+    const dataDir = join(tmp, "dataA11");
+    const { mgr, env } = makeMgr({ dataDir, root: checkout });
+    // Seed a previous run with two static outputs.
+    const prevRunId = "sec-prev1";
+    const prevDir = join(dataDir, "security-runs", prevRunId);
+    mkdirSync(prevDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(prevDir, "run.json"),
+      JSON.stringify({ runId: prevRunId, target, startedAt: Date.now() - 3600_000, phase: "delivered", disciplines: {} }),
+    );
+    writeFileSync(join(prevDir, "sast.md"), "sast findings\n");
+    writeFileSync(join(prevDir, "sca.md"), "sca findings\n");
+    const prev = mgr.previousRunInputs(target, "scoring");
+    check("A11: previous run inputs resolved (2 static outputs)", !!prev && prev.inputs.length === 2);
+    const res = await mgr.startRun({ target, ownerUid: 42, conv: "42", discipline: "scoring", lang: "en", extraInputs: prev!.inputs });
+    const runId = res.ok ? res.run.runId : "";
+    check("A11: single scoring brief lists the previous static outputs", env.spawned[0].spec.task.includes("sast.md") && env.spawned[0].spec.task.includes("sca.md"));
+    await finish(mgr, env, runId, "scoring");
+    const run = mgr.load(runId)!;
+    check("A11: single scoring delivers its output", run.phase === "delivered" && env.docs.length === 1 && env.docs[0].uid === 42);
   }
 
   // ── A9: retention ────────────────────────────────────────────────────────

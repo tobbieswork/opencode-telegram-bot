@@ -79,6 +79,11 @@ export interface SecurityRun {
   error?: string;
   /** The owner's language for progress lines (persisted for restarts). */
   lang: Lang;
+  /**
+   * Single scoring/report runs only: the previous run's input files
+   * (absolute paths), resolved up front by the command layer.
+   */
+  extraInputs?: string[];
 }
 
 /** Full run dispatches: recon + 4 static + scoring + report. */
@@ -138,6 +143,8 @@ export interface StartRunParams {
   conv: ConvKey;
   /** Undefined = full run; otherwise the single discipline. */
   discipline?: Discipline;
+  /** Previous-run input files for a single scoring/report run. */
+  extraInputs?: string[];
   lang: Lang;
 }
 
@@ -291,6 +298,7 @@ export class SecurityRunManager {
       dispatches: 0,
       disciplines: {},
       lang: p.lang,
+      extraInputs: p.extraInputs,
     };
     const which: Discipline[] = single ? [p.discipline!] : ALL_DISCIPLINES;
     for (const w of which) run.disciplines[w] = { status: "pending" };
@@ -350,14 +358,18 @@ export class SecurityRunManager {
 
   /** Absolute input files a phase consumes (scoring: the static outputs that exist). */
   private inputFilesFor(run: SecurityRun, disc: Discipline): string[] | undefined {
+    // Single scoring/report runs consume a PREVIOUS run's outputs (resolved by
+    // the command layer); full runs consume their own phase outputs.
+    const extra = run.extraInputs ?? [];
     if (disc === "scoring") {
-      return STATIC_DISCIPLINES.map((d) => this.outputFile(run.runId, d)).filter((p) => existsSync(p));
+      const inputs = [...STATIC_DISCIPLINES.map((d) => this.outputFile(run.runId, d)).filter((p) => existsSync(p)), ...extra];
+      return inputs.length ? inputs : undefined;
     }
     if (disc === "report") {
       const recon = this.outputFile(run.runId, "recon");
       const scoring = this.outputFile(run.runId, "scoring");
       const meta = join(this.runDir(run.runId), "run-metadata.md");
-      const files = [recon, scoring, meta].filter((p) => existsSync(p));
+      const files = [...[recon, scoring, meta].filter((p) => existsSync(p)), ...extra];
       return files.length ? files : undefined;
     }
     return undefined;
@@ -387,7 +399,8 @@ export class SecurityRunManager {
       state.worker = name;
       state.workerConv = conv;
       state.startedAt = Date.now();
-      if (state.queuedAt !== undefined) state.queuedAt = undefined;
+      // Keep queuedAt — the done line reports startedAt - queuedAt (the time
+      // this discipline waited for a free worker slot, S5).
       run.dispatches++;
       this.save(run);
     } catch (e) {
