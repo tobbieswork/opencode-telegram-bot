@@ -200,7 +200,7 @@ bot:   The last commit adds retry logic but…
 | `/style [name]` | Set the reply style: `default` / `concise` / `explanatory` / `learning` / `proactive` (empty = view the list) |
 | `/reboot` | Reboot the machine (2-step confirmation) |
 | `/cmd <command>` | Run a shell command on the host (60s timeout); allow-list only |
-| `/security [path]` | Security scan of a repo (read-only) — recon → 4 static disciplines → scoring → report; the report is sent to your private chat. `/<disc> [path]` runs one discipline |
+| `/security [path]` | Security scan of a repo (read-only) — recon → 4 static disciplines → scoring → report; the report is sent to your private chat. `/<disc> [path]` runs one discipline. `[path] --dast <url> --roe <text>` adds live read-only DAST on the URL (second-step RoE confirmation; the RoE can only tighten the 5 rps / 10 s / 30 min / 5xx-burst limits) |
 
 ### When OpenCode asks a question
 
@@ -317,6 +317,9 @@ All settings are environment variables (see `.env.example`).
 | `OPENCODE_TG_BROWSE_ROOTS` | | home dir | Comma-separated dirs the `/browse` browser may walk — and where workers may run |
 | `OPENCODE_TG_MAX_WORKERS` | | `5` | Max busy (running/waiting) workers per chat |
 | `OPENCODE_TG_SECURITY_RUN_MAX_MINUTES` | | `60` | Wall-clock budget for a single `/security` run (minutes, min 1) |
+| `OPENCODE_TG_DAST_HOSTS` | | — | DAST host allowlist (comma-separated hostnames); empty = no name-level gate (the resolved-address gate + denylist still apply) |
+| `OPENCODE_TG_DAST_DENY` | | — | DAST denylist (comma-separated hostnames or IPv4 CIDRs); beats the allowlist and any RoE opt-in |
+| `OPENCODE_TG_DAST_DEFAULT_RPS` | | `5` | DAST default rate (rps) when the RoE states none — capped at the S3 ceiling of 5 |
 | `OPENCODE_TG_WORKTREE` | | `auto` | Worktree isolation for writing workers: `auto` / `always` / `off` |
 | `OPENCODE_TG_MANAGER_DIR` | | `./data/manager` | Where each chat's Manager session and agent file live |
 | `OPENCODE_TG_BRIDGE_PORT` | | random | Port of the Manager's local MCP bridge |

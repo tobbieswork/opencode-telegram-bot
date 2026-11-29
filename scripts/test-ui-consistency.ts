@@ -368,6 +368,21 @@ const EXCEPTIONS: Exc[] = [
     file: "src/commands/session.ts",
     text: 'if (messageId) await ctx.tg.editMessageText(conv, messageId, tr(lang, `✅ Đang dùng session <code>${esc(id)}</code>`, `✅ Now using session <code>${esc(id)}</code>`)).catch(() => {});',
     why: "status/edit line (module-extracted from bot.ts)",
+  },
+  {
+    file: "src/security/run.ts",
+    text: '`✅ Đã xác nhận RoE cho <code>${esc(d.targetUrl)}</code> — bắt đầu dast.`',
+    why: "status line (DAST RoE confirmed — T8 second step)",
+  },
+  {
+    file: "src/security/run.ts",
+    text: '`✅ RoE confirmed for <code>${esc(d.targetUrl)}</code> — starting dast.`',
+    why: "status line (DAST RoE confirmed — T8 second step)",
+  },
+  {
+    file: "src/security/run.ts",
+    text: '{ text: tr(lang, "✅ Xác nhận RoE", "✅ Confirm RoE"), callback_data: secRoeCb.encode({ runId: run.runId }) },',
+    why: "button label (DAST RoE confirm card — T8 second step)",
   }
 ];
 

@@ -97,8 +97,8 @@ import {
 } from "./commands/model.js";
 import { cmdReboot, handleRebootCallback, cmdStatus, cmdContext, cmdUsage } from "./commands/admin.js";
 import { cmdCmd, handleCmdRun, handleCmdCancel, shCallback, shCancelCallback } from "./commands/cmd.js";
-import { securityCmd, handleSecurityConfirm, handleSecurityCancel, secCb, secCancelCb } from "./commands/security.js";
-import { SecurityRunManager } from "./security/run.js";
+import { securityCmd, handleSecurityConfirm, handleSecurityCancel, handleRoeConfirm, handleRoeSkip, secCb, secCancelCb } from "./commands/security.js";
+import { SecurityRunManager, secRoeCb, secRoeCancelCb } from "./security/run.js";
 import type { Discipline } from "./security/briefs.js";
 import { cmdSchedule, handleScheduleCallback, schCb } from "./commands/schedule.js";
 import { Advisor } from "./advisor/advisor.js";
@@ -687,6 +687,7 @@ export class Bot {
       spawn: (chat, spec) => this.orch.spawn(chat, spec).then((r) => r.conv),
       stop: (wc) => this.orch.stopSecurityWorker(wc),
       send: (conv, html) => this.sendHtml(conv, html),
+      sendCard: (conv, html, keyboard) => this.sendHtml(conv, html, { reply_markup: keyboard as Keyboard }),
       sendDoc: (uid, path, caption) => this.tg.sendDocument(uid, path, caption),
     });
     // A forum topic deleted in the UI sends no Telegram event (Bot API 10.3 has
@@ -954,6 +955,12 @@ export class Bot {
   /** T7 (security-team-agent): cancel the confirm card. */
   public handleSecurityCancel(cb: CallbackQuery, conv: ConvKey, answer: (t?: string) => void, messageId?: number): Promise<void> {
     return handleSecurityCancel(this, cb, conv, answer, messageId);
+  }
+  public handleRoeConfirm(cb: CallbackQuery, conv: ConvKey, runId: string, answer: (t?: string) => void, messageId?: number): Promise<void> {
+    return handleRoeConfirm(this, cb, conv, answer, runId, messageId);
+  }
+  public handleRoeSkip(cb: CallbackQuery, conv: ConvKey, runId: string, answer: (t?: string) => void, messageId?: number): Promise<void> {
+    return handleRoeSkip(this, cb, conv, answer, runId, messageId);
   }
 
   // ── Uptime monitor + reboot ─────────────────────────────────────────────────
@@ -4067,6 +4074,8 @@ export function registerBotCallbacks(): void {
   registerCallback(shCancelCallback, (ctx, cb) => ctx.bot.handleCmdCancel(cb, ctx.conv, ctx.answer, ctx.messageId), "commands/cmd.ts (shell cancel)");
   registerCallback(secCb, (ctx, cb, a) => ctx.bot.handleSecurityConfirm(cb, ctx.conv, a.token, ctx.answer, ctx.messageId), "commands/security.ts (security run confirm)");
   registerCallback(secCancelCb, (ctx, cb) => ctx.bot.handleSecurityCancel(cb, ctx.conv, ctx.answer, ctx.messageId), "commands/security.ts (security run cancel)");
+  registerCallback(secRoeCb, (ctx, cb, a) => ctx.bot.handleRoeConfirm(cb, ctx.conv, a.runId, ctx.answer, ctx.messageId), "security/run.ts (DAST RoE confirm)");
+  registerCallback(secRoeCancelCb, (ctx, cb, a) => ctx.bot.handleRoeSkip(cb, ctx.conv, a.runId, ctx.answer, ctx.messageId), "security/run.ts (DAST RoE skip)");
   // T4 group 2 — confirm / kill / prune prefixes.
   registerCallback(rotCb, (ctx, cb) => ctx.bot.handleRotationCallback(cb, ctx.conv, ctx.answer, ctx.messageId), "bot.ts (manager rotation)");
   registerCallback(permCb, (ctx, cb) => ctx.bot.handlePermissionCallback(cb, ctx.conv, ctx.answer, ctx.messageId), "bot.ts (permission prompts)");

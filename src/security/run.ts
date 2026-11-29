@@ -2,9 +2,17 @@
  * T7 (security-team-agent) — the /security run state machine.
  *
  * Full mode phases:  recon → static (sast + sca + secrets-config +
- * authn-authz, in parallel) → scoring → report → delivered.
+ * authn-authz, in parallel) → [dast — only when a target URL + RoE were
+ * provided; otherwise the phase is skipped with one progress line] → scoring
+ * → report → delivered.
  * Single mode: just one discipline (scoring/report may consume the outputs of
  * a previous run on the same target — resolved up front by the command layer).
+ *
+ * DAST (T8): the run's RoE needs a SECOND confirmation (T0.2) — the owner
+ * confirms the verbatim RoE + scope before the DAST worker spawns. An
+ * unconfirmed RoE after the window (DAST_ROE_CONFIRM_TTL_MS) skips dast and
+ * the run continues to scoring. confirmRoe/skipDast are called by the
+ * command layer from the owner's callback.
  *
  * Workers are BACKGROUND (topic-less) read-only OpenCode sessions in the
  * TARGET directory, spawned through the Orchestrator — so the shared
@@ -26,16 +34,18 @@ import { esc } from "../format.js";
 import { errorLine, okLine, raw } from "../ui/text.js";
 import { tr } from "../i18n.js";
 import { runGit } from "../worktree.js";
+import { defineCallback } from "../callbacks.js";
 import { chatOf, type ConvKey } from "../conv.js";
 import type { Lang, WorkerStatus } from "../state.js";
-import { ALL_DISCIPLINES, STATIC_DISCIPLINES, SKILL_SLUG, buildBrief, disciplineOutputFile, type Discipline } from "./briefs.js";
+import { ALL_DISCIPLINES, ALL_DISCIPLINES_WITH_DAST, DAST, STATIC_DISCIPLINES, SKILL_SLUG, buildBrief, disciplineOutputFile, type Discipline } from "./briefs.js";
+import { DAST_DEFAULTS, DAST_ROE_CONFIRM_TTL_MS, effectiveLimits, type DastLimits, type DastRunConfig } from "./dast.js";
 import { purgeSecurityData, securityReportsDir, securityRunsDir } from "./retention.js";
 
 /** A run's current phase — also the single-discipline phase of a single run. */
-export type SecurityPhase = "recon" | "static" | "scoring" | "report" | "delivered" | "failed";
+export type SecurityPhase = "recon" | "static" | "dast" | "scoring" | "report" | "delivered" | "failed";
 
 export interface DiscState {
-  status: "pending" | "queued" | "running" | "done" | "failed";
+  status: "pending" | "queued" | "running" | "done" | "failed" | "skipped";
   /** The worker's name, once spawned. */
   worker?: string;
   /** The worker's conv (for stop + recovery), once spawned. */
@@ -84,10 +94,32 @@ export interface SecurityRun {
    * (absolute paths), resolved up front by the command layer.
    */
   extraInputs?: string[];
+  /**
+   * DAST (T8) only: the validated target + RoE + limits, present when a
+   * target URL + RoE were provided. When absent, the full run's dast phase
+   * is skipped with one progress line (zero behavioral change otherwise).
+   */
+  dast?: DastRunConfig;
 }
 
 /** Full run dispatches: recon + 4 static + scoring + report. */
 export const MAX_FULL_DISPATCHES = 7;
+/** Full run dispatches WITH a DAST target + RoE: +1. */
+export const MAX_FULL_DISPATCHES_WITH_DAST = 8;
+
+// ── T8: the second-step RoE confirm card buttons ───────────────────────────
+/** "secr:<runId>" — the owner confirms the RoE from the run's waiting card. */
+export const secRoeCb = defineCallback<{ runId: string }>({
+  prefix: "secr",
+  encode: (a) => `secr:${a.runId}`,
+  decode: (rest) => (rest ? { runId: rest } : null),
+});
+/** "secdx:<runId>" — the owner skips the DAST phase. */
+export const secRoeCancelCb = defineCallback<{ runId: string }>({
+  prefix: "secdx",
+  encode: (a) => `secdx:${a.runId}`,
+  decode: (rest) => (rest ? { runId: rest } : null),
+});
 /** Single run dispatches: the one discipline. */
 export const MAX_SINGLE_DISPATCHES = 1;
 
@@ -133,6 +165,8 @@ export interface SecurityRunDeps {
   stop: (workerConv: ConvKey) => Promise<void>;
   /** Post a progress/status line (HTML) to the originating chat. */
   send: (conv: ConvKey, html: string) => Promise<void>;
+  /** Post an HTML card with an inline keyboard (the DAST RoE confirm card). */
+  sendCard: (conv: ConvKey, html: string, keyboard: object) => Promise<void>;
   /** Send a file to a private chat (the owner's uid). */
   sendDoc: (toUid: number, filePath: string, caption: string) => Promise<void>;
 }
@@ -145,6 +179,8 @@ export interface StartRunParams {
   discipline?: Discipline;
   /** Previous-run input files for a single scoring/report run. */
   extraInputs?: string[];
+  /** DAST (T8): validated target + RoE + limits (full runs; required for single dast). */
+  dast?: DastRunConfig;
   lang: Lang;
 }
 
@@ -154,6 +190,7 @@ export type StartRunResult = { ok: true; run: SecurityRun } | { ok: false; error
 function phaseForDiscipline(d: Discipline): SecurityPhase {
   if (d === "recon") return "recon";
   if (d === "sast" || d === "sca" || d === "secrets-config" || d === "authn-authz") return "static";
+  if (d === DAST) return "dast";
   return d; // "scoring" | "report"
 }
 
@@ -168,7 +205,9 @@ function fmtMs(ms: number): string {
 
 function phasesLabel(run: SecurityRun): string {
   if (run.mode === "single") return run.discipline ?? "";
-  return "recon → 4 static → scoring → report";
+  return run.dast
+    ? "recon → 4 static → dast → scoring → report"
+    : "recon → 4 static → scoring → report";
 }
 
 export class SecurityRunManager {
@@ -243,7 +282,7 @@ export class SecurityRunManager {
     const statuses = Object.entries(run.disciplines)
       .map(([k, v]) => `- ${k}: ${v.status}${v.error ? ` (${v.error})` : ""}`)
       .join("\n");
-    const meta = [
+    const lines: string[] = [
       `# Security run metadata`,
       ``,
       `- run id: ${run.runId}`,
@@ -251,15 +290,39 @@ export class SecurityRunManager {
       `- owner: uid ${run.ownerUid}`,
       `- target: ${run.target}`,
       `- mode: ${run.mode}${run.discipline ? ` (${run.discipline})` : ""}`,
-      `- scope: static analysis only — read-only, no DAST target provided`,
+      run.dast ? `- scope: static analysis + DAST (live, RoE-gated)` : `- scope: static analysis only — read-only, no DAST target provided`,
       `- wall clock budget: ${run.maxMinutes} min`,
       `- dispatch budget: ${run.budget}`,
       ``,
-      `## Discipline status`,
-      statuses,
-      ``,
-    ].join("\n");
-    writeFileSync(join(dir, "run-metadata.md"), meta);
+    ];
+    if (run.dast) lines.push(...this.dastMetaLines(run), ``);
+    lines.push(`## Discipline status`, statuses, ``, ``, "## Discipline output files");
+    for (const [k] of Object.entries(run.disciplines)) {
+      lines.push(`- ${k}: ${this.outputFile(run.runId, k as Discipline)}`);
+    }
+    lines.push(``);
+    writeFileSync(join(dir, "run-metadata.md"), lines.join("\n"));
+  }
+
+  /** The run-metadata DAST block (T0.3): a summary, never the verbatim RoE. */
+  private dastMetaLines(run: SecurityRun): string[] {
+    const d = run.dast!;
+    const limits = effectiveLimits(d.rps);
+    const confirmed = d.roeConfirmed
+      ? `${new Date(d.roeConfirmedAt ?? run.startedAt).toISOString()} by uid ${d.roeConfirmedBy ?? run.ownerUid}`
+      : d.skippedReason
+        ? `not confirmed — ${d.skippedReason}`
+        : "pending";
+    return [
+      `## DAST rules of engagement (T0.2)`,
+      `- target: ${d.targetUrl}`,
+      `- allowlist: ${d.allowlist.join(", ") || "(none)"}`,
+      `- methods: ${d.methods.join(", ")}`,
+      `- limits: ≤${limits.rps} rps · ${limits.requestTimeoutSec} s/request · ${limits.runCapMin} min cap · auto-stop on ${limits.burstWindow} consecutive 5xx`,
+      `- resolved at confirmation: ${d.resolved.map((r) => `${r.host} → ${r.addresses.map((a) => `${a.address} (${a.kind})`).join(", ")}`).join("; ") || "(none)"}`,
+      `- opt-ins: loopback=${d.loopbackOptIn ? "yes" : "no"} · private=${d.privateOptIn ? "yes" : "no"}`,
+      `- RoE confirmed: ${confirmed}`,
+    ];
   }
 
   // ── wall clock ────────────────────────────────────────────────────────────
@@ -294,13 +357,14 @@ export class SecurityRunManager {
       maxMinutes: this.d.maxMinutes,
       startedAt: Date.now(),
       updatedAt: 0,
-      budget: single ? MAX_SINGLE_DISPATCHES : MAX_FULL_DISPATCHES,
+      budget: single ? MAX_SINGLE_DISPATCHES : p.dast ? MAX_FULL_DISPATCHES_WITH_DAST : MAX_FULL_DISPATCHES,
       dispatches: 0,
       disciplines: {},
       lang: p.lang,
       extraInputs: p.extraInputs,
+      dast: p.dast,
     };
-    const which: Discipline[] = single ? [p.discipline!] : ALL_DISCIPLINES;
+    const which: Discipline[] = single ? [p.discipline!] : p.dast ? ALL_DISCIPLINES_WITH_DAST : ALL_DISCIPLINES;
     for (const w of which) run.disciplines[w] = { status: "pending" };
     try {
       this.save(run);
@@ -309,6 +373,11 @@ export class SecurityRunManager {
     }
     this.armTimer(run);
     await this.d.send(run.conv, this.startLine(run)).catch(() => {});
+    // No DAST target + RoE: skip the phase cleanly with one progress line —
+    // the rest of the run is byte-identical to a T7 static-only run.
+    if (!single && !p.dast) await this.d.send(run.conv, this.dastSkipLine(run, "no target URL + RoE provided")).catch(() => {});
+    // Single dast starts AT the dast phase: post the RoE confirm card now.
+    await this.enterDastWait(run);
     await this.pump(run);
     return { ok: true, run };
   }
@@ -321,9 +390,20 @@ export class SecurityRunManager {
       return st === "pending" || st === "queued";
     };
     if (run.phase === "delivered" || run.phase === "failed") return [];
-    if (run.mode === "single" && run.discipline) return eligible(run.discipline) ? [run.discipline] : [];
+    if (run.mode === "single" && run.discipline) {
+      // Single dast obeys the same RoE gate as the full run.
+      if (run.discipline === DAST && (!run.dast || run.dast.skippedReason || !run.dast.roeConfirmed)) return [];
+      return eligible(run.discipline) ? [run.discipline] : [];
+    }
     if (run.phase === "recon" && eligible("recon")) return ["recon"];
     if (run.phase === "static") return STATIC_DISCIPLINES.filter(eligible);
+    if (run.phase === "dast") {
+      // The DAST worker only spawns after the owner confirms the RoE (T0.2).
+      if (!run.dast) return []; // already skipped
+      if (run.dast.skippedReason) return [];
+      if (!run.dast.roeConfirmed) return [];
+      return eligible(DAST) ? [DAST] : [];
+    }
     if (run.phase === "scoring" && eligible("scoring")) return ["scoring"];
     if (run.phase === "report" && eligible("report")) return ["report"];
     return [];
@@ -361,8 +441,24 @@ export class SecurityRunManager {
     // Single scoring/report runs consume a PREVIOUS run's outputs (resolved by
     // the command layer); full runs consume their own phase outputs.
     const extra = run.extraInputs ?? [];
+    if (disc === DAST) {
+      // The probe list: recon's threat model + every static output that
+      // exists (full runs); extraInputs lets a single dast run take them
+      // from a previous run.
+      const probeDiscs: Discipline[] = ["recon", ...STATIC_DISCIPLINES];
+      const inputs = [
+        ...probeDiscs.map((d) => this.outputFile(run.runId, d)).filter((p) => existsSync(p)),
+        ...extra,
+      ];
+      return inputs.length ? inputs : undefined;
+    }
     if (disc === "scoring") {
-      const inputs = [...STATIC_DISCIPLINES.map((d) => this.outputFile(run.runId, d)).filter((p) => existsSync(p)), ...extra];
+      const dastFile = this.outputFile(run.runId, DAST);
+      const inputs = [
+        ...STATIC_DISCIPLINES.map((d) => this.outputFile(run.runId, d)).filter((p) => existsSync(p)),
+        ...(run.dast && existsSync(dastFile) ? [dastFile] : []),
+        ...extra,
+      ];
       return inputs.length ? inputs : undefined;
     }
     if (disc === "report") {
@@ -384,6 +480,9 @@ export class SecurityRunManager {
       runDir: this.runDir(run.runId),
       skillDir: join(this.d.root, ".opencode", "skills", SKILL_SLUG[disc]),
       inputs: this.inputFilesFor(run, disc),
+      ...(disc === DAST && run.dast
+        ? { dast: { ...run.dast, limits: effectiveLimits(run.dast.rps) } }
+        : {}),
     });
     try {
       const conv = await this.d.spawn(run.conv, {
@@ -479,6 +578,9 @@ export class SecurityRunManager {
     if (run.phase === "static") {
       await this.d.send(run.conv, this.staticFanoutLine(run)).catch(() => {});
     }
+    if (run.phase === "dast") {
+      await this.enterDastWait(run);
+    }
     if (run.phase === "delivered") {
       await this.finalize(run);
       return;
@@ -512,14 +614,31 @@ export class SecurityRunManager {
         // Wait until every static discipline is settled; a failure must not
         // block the others, but an empty input set fails the run.
         if (STATIC_DISCIPLINES.every(settled)) {
-          if (STATIC_DISCIPLINES.some((d) => D[d]?.status === "done")) run.phase = "scoring";
-          else {
+          if (!STATIC_DISCIPLINES.some((d) => D[d]?.status === "done")) {
             run.phase = "failed";
             run.error = "no static discipline produced output";
+            break;
+          }
+          if (run.dast && !run.dast.skippedReason) {
+            // DAST was requested: wait for the RoE confirmation (T0.2). If
+            // it never comes, armRoeWait's timer skips the phase.
+            run.phase = "dast";
+          } else if (run.dast) {
+            D[DAST] = { status: "skipped", finishedAt: Date.now(), error: run.dast.skippedReason };
+            run.phase = "scoring";
+          } else {
+            run.phase = "scoring"; // no DAST requested — the static-only path
           }
         }
         break;
       }
+      case "dast":
+        if (D[DAST]?.status === "done") run.phase = "scoring";
+        else if (D[DAST]?.status === "failed") {
+          // DAST failure never fails the run: the statics + scoring still stand.
+          run.phase = "scoring";
+        }
+        break;
       case "scoring":
         if (D.scoring?.status === "done") run.phase = "report";
         else if (D.scoring?.status === "failed") {
@@ -584,6 +703,78 @@ export class SecurityRunManager {
     await this.d.send(run.conv, this.deliveredLine(run, dest)).catch(() => {});
   }
 
+  // ── DAST RoE confirmation (T0.2 two-step) ─────────────────────────────────
+  /**
+   * The owner confirmed the RoE (from the run's second confirm card,
+   * owner-gated by the command layer). Spawns the DAST worker. No-op once
+   * the phase has moved on (window expired, run settled).
+   */
+  async confirmRoe(runId: string, uid: number): Promise<void> {
+    const run = this.load(runId);
+    if (!run || !run.dast || run.phase !== "dast" || run.dast.roeConfirmed || run.dast.skippedReason) return;
+    if (uid !== run.ownerUid) return;
+    const st = run.disciplines[DAST];
+    if (!st || (st.status !== "pending" && st.status !== "queued")) return;
+    run.dast.roeConfirmed = true;
+    run.dast.roeConfirmedBy = uid;
+    run.dast.roeConfirmedAt = Date.now();
+    this.clearRoeWait(run.runId);
+    await this.d.send(run.conv, this.roeConfirmedLine(run)).catch(() => {});
+    this.save(run);
+    await this.pump(run);
+  }
+
+  /**
+   * Skip the DAST phase (owner cancel, or the RoE window expired). The run
+   * continues to scoring with the static outputs; a single dast run fails.
+   * Idempotent.
+   */
+  async skipDast(runId: string, reason: string): Promise<void> {
+    const run = this.load(runId);
+    if (!run || !run.dast || run.dast.roeConfirmed || run.dast.skippedReason) return;
+    if (run.mode === "full" && run.phase !== "dast") return;
+    if (run.mode === "single" && run.discipline !== DAST) return;
+    this.clearRoeWait(run.runId);
+    run.dast.skippedReason = reason;
+    const st = run.disciplines[DAST];
+    if (st && (st.status === "pending" || st.status === "queued")) {
+      st.status = "skipped";
+      st.finishedAt = Date.now();
+      st.error = reason;
+    }
+    if (run.mode === "single") {
+      run.phase = "failed";
+      run.error = `dast skipped (${reason})`;
+      this.save(run);
+      await this.d.send(run.conv, this.runFailedLine(run)).catch(() => {});
+      return;
+    }
+    if (run.phase === "dast") run.phase = "scoring";
+    this.save(run);
+    await this.d.send(run.conv, this.dastSkipLine(run, reason)).catch(() => {});
+    await this.pump(run);
+  }
+
+  /** Arm the RoE confirmation window — unconfirmed after the TTL, dast is skipped. */
+  private armRoeWait(run: SecurityRun): void {
+    this.clearRoeWait(run.runId);
+    const t = setTimeout(() => {
+      this.clearRoeWait(run.runId);
+      const r = this.load(run.runId);
+      if (!r || r.phase !== "dast" || !r.dast || r.dast.roeConfirmed || r.dast.skippedReason) return;
+      void this.skipDast(run.runId, "RoE confirmation window expired").catch(() => {});
+    }, DAST_ROE_CONFIRM_TTL_MS);
+    t.unref?.();
+    this.timers.set(`roe:${run.runId}`, t);
+  }
+
+  private clearRoeWait(runId: string): void {
+    const t = this.timers.get(`roe:${runId}`);
+    if (t) clearTimeout(t);
+    this.timers.delete(`roe:${runId}`);
+  }
+
+
   // ── abort (wall clock / budget / lost workers) ───────────────────────────
   private async abort(run: SecurityRun, reason: string): Promise<void> {
     if (run.phase === "delivered" || run.phase === "failed") return;
@@ -599,6 +790,7 @@ export class SecurityRunManager {
         d.finishedAt = d.finishedAt ?? Date.now();
       }
     }
+    this.clearRoeWait(run.runId);
     this.save(run);
     await this.d.send(run.conv, this.runFailedLine(run)).catch(() => {});
   }
@@ -643,6 +835,61 @@ export class SecurityRunManager {
   private staticFanoutLine(run: SecurityRun): string {
     const list = STATIC_DISCIPLINES.join(", ");
     return tr(run.lang, `→ chạy song song: ${list}`, `→ running in parallel: ${list}`);
+  }
+
+  private dastSkipLine(run: SecurityRun, reason: string): string {
+    const r = esc(reason);
+    return tr(
+      run.lang,
+      `↻ dast bị bỏ qua: ${r} — tiếp tục sang scoring với kết quả tĩnh.`,
+      `↻ dast skipped: ${r} — continuing to scoring with the static results.`,
+    );
+  }
+
+  private roeWaitingLine(run: SecurityRun): string {
+    const d = run.dast!;
+    const mins = Math.round(DAST_ROE_CONFIRM_TTL_MS / 60_000);
+    const t = esc(d.targetUrl);
+    const roe = esc(d.roe);
+    return tr(
+      run.lang,
+      `📛 DAST đang chờ xác nhận RoE: <code>${t}</code>\nRoE: <code>${roe}</code>\nPhương pháp: ${d.methods.join(", ")} · giới hạn: ≤${d.rps} rps · ${DAST_DEFAULTS.requestTimeoutSec}s/req · cho phép: ${d.allowlist.join(", ") || t}\nNhấn “Xác nhận RoE” để bắt đầu — nếu quá ${mins} phút, dast sẽ bị bỏ qua (chạy tiếp với kết quả tĩnh).`,
+      `📛 Awaiting RoE confirmation: <code>${t}</code>\nRoE: <code>${roe}</code>\nMethods: ${d.methods.join(", ")} · limits: ≤${d.rps} rps · ${DAST_DEFAULTS.requestTimeoutSec}s/req · allowlist: ${d.allowlist.join(", ") || t}\nTap “Confirm RoE” to start — if not confirmed within ${mins} minutes, dast is skipped (the run continues with the static results).`,
+    );
+  }
+
+  /**
+   * Enter (or re-enter) the DAST RoE-wait state: post the second-step confirm
+   * card and arm the skip window. Called from settle() (full run) and
+   * startRun (single dast run) — single mode starts AT the dast phase, so
+   * without this the card would never appear.
+   */
+  private async enterDastWait(run: SecurityRun): Promise<void> {
+    if (run.phase !== "dast" || !run.dast || run.dast.roeConfirmed || run.dast.skippedReason) return;
+    await this.d.sendCard(run.conv, this.roeWaitingLine(run), this.roeKeyboard(run)).catch(() => {});
+    this.armRoeWait(run);
+  }
+
+  private roeConfirmedLine(run: SecurityRun): string {
+    const d = run.dast!;
+    return tr(
+      run.lang,
+      `✅ Đã xác nhận RoE cho <code>${esc(d.targetUrl)}</code> — bắt đầu dast.`,
+      `✅ RoE confirmed for <code>${esc(d.targetUrl)}</code> — starting dast.`,
+    );
+  }
+
+  /** The second-step card's keyboard: confirm the RoE, or skip dast. */
+  private roeKeyboard(run: SecurityRun): object {
+    const lang = run.lang;
+    return {
+      inline_keyboard: [
+        [
+          { text: tr(lang, "✅ Xác nhận RoE", "✅ Confirm RoE"), callback_data: secRoeCb.encode({ runId: run.runId }) },
+          { text: tr(lang, "⏭ Bỏ qua dast", "⏭ Skip dast"), callback_data: secRoeCancelCb.encode({ runId: run.runId }) },
+        ],
+      ],
+    };
   }
 
   private queuedLine(run: SecurityRun, disc: Discipline): string {
