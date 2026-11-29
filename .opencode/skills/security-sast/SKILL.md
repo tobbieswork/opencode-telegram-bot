@@ -118,7 +118,7 @@ sanitization.
 | Language | Sinks / patterns to grep | Safe when |
 |---|---|---|
 | Node/TS (client/SSR) | `.innerHTML = x`, `insertAdjacentHTML`, `.outerHTML =`, `document.write(x)`, `dangerouslySetInnerHTML`, `DOMParser` on input; unescaped template delimiters `{{{` (EJS/Handlebars), `{{ x }}` (Nunjucks unescaped); `renderTo`/`setHTML`-style lib sinks | Sanitized first (`DOMPurify.sanitize`), framework auto-escape on, value rendered as text |
-| Python | `mark_safe(x)`, `|safe` in templates, `render_template_string(x)`, `format_html` misuse, building an HTML string and `return`/`response`ing it | Django auto-escaped `{{ }}` (no `|safe`), `escape()`, `mark_safe` on trusted-only |
+| Python | `mark_safe(x)`, `\|safe` in templates, `render_template_string(x)`, `format_html` misuse, building an HTML string and `return`/`response`ing it | Django auto-escaped `{{ }}` (no `\|safe`), `escape()`, `mark_safe` on trusted-only |
 | Java | JSP `<%= x %>` (unescaped), Thymeleaf `th:utext` (unescaped text), `response.getWriter().print(x)` into HTML, `StringWriter`/`append(user)` into an HTML body | `th:text` (escaped), proper HTML escaping, `StringEscapeUtils` |
 | Go | `text/template` used to render **HTML** (no auto-escape), `w.Write([]byte(x))` into an HTML response, `template.New(…).Parse(x)` then execute | `html/template` (auto-escapes) for HTML output |
 
@@ -251,7 +251,7 @@ confirm-or-drop trace. Treat unfamiliar frameworks as `needs-review`.
 | Deserialization (502) | `BinaryFormatter.Deserialize`, `TypeNameHandling.All` | `unserialize($x)` | `Marshal.load(x)`, `YAML.load(x)` | `bincode`/`serde` into untrusted dynamic types (low) |
 | Path traversal (22) | `File.ReadAllText(x)`, `Path.Combine(base,x)` | `include $x`, `file_get_contents($x)`, `fopen($x)` | `File.read(x)`, `send_file(x)` | `File::open(x)`, `base.join(x)` |
 | SSRF (918) | `HttpClient.GetAsync(x)`, `WebClient.DownloadString(x)` | `curl_setopt(CURLOPT_URL,$x)`, `file_get_contents($url)` | `Net::HTTP.get(URI(x))`, `open-uri` | `reqwest::get(x)` |
-| XSS (79) | `Html.Raw(x)`, `@Html.Raw` | `echo $x` unescaped, `<?= $x ?>` | `raw(x)`, `html_safe`, `<%== x %>` | `PreEscaped(x)`, `|safe` (askama) |
+| XSS (79) | `Html.Raw(x)`, `@Html.Raw` | `echo $x` unescaped, `<?= $x ?>` | `raw(x)`, `html_safe`, `<%== x %>` | `PreEscaped(x)`, `\|safe` (askama) |
 
 ### Additional source classes (per conventions.md §2.1)
 Short checks, same confirm-or-drop rule:
