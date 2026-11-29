@@ -12,8 +12,11 @@ How to use this template (read first, then remove this comment block from the ou
 - Citation formats are pinned in docs/security/conventions.md — see the "Finding fields"
   reference below. Do not invent formats or bump standard editions.
 - SECRETS (spec S4 / T2.3): never print a secret value. Show redacted forms only,
-  e.g. `sk-…[len=43]`, `hash:9f2a…`, or `[redacted]`. If the source quotes even a
-  partial secret, replace it.
+  as `<first2>...[len=N]` (spec T2.3), e.g. `sk...[len=43]`, or a hash prefix
+  `hash:9f2a...`. Never show more than the first two characters. If the source quotes
+  even a partial secret, replace it.
+- DELIVERY (spec T4.4): the report goes only to the owner's private chat, as a file;
+  it is stored under `data/security-reports/` (gitignored, mode 0600) and kept 30 days.
 - After filling, delete this guide block and any HTML comments.
 -->
 
@@ -191,7 +194,7 @@ Keep the body (1–8) self-contained; put the bulk here.*
 > **This is a worked example for the template, not part of a generated report.** It is a
 > condensed version of a real calibration run (a NestJS BFF, static/gray-box). The §5
 > table is filled and three complete §6 blocks are shown. **All secret values are
-> redacted** (`[redacted]`) per spec S4. Severity/scores are assigned per the
+> redacted** (`<first2>...[len=N]`) per spec S4/T2.3. Severity/scores are assigned per the
 > conventions; the three blocks collectively cover every finding field, including the
 > SCA case where `WSTG` is empty.
 
@@ -199,7 +202,7 @@ Keep the body (1–8) self-contained; put the bulk here.*
 
 | ID | Title | Severity | CVSS | CWE | OWASP Top-10 |
 |---|---|---|---|---|---|
-| F-001 | Hardcoded cookie/session signing secret enables session forgery | CRITICAL | 9.9 | CWE-798 | A02:2021 |
+| F-001 | Hardcoded cookie/session signing secret enables session forgery | CRITICAL | 9.9 | CWE-798 | A07:2021 |
 | F-002 | REST auth guard bypassed via URL substring match | CRITICAL | 9.3 | CWE-862 | A01:2021 |
 | F-003 | Declared authorization layer never enforced | CRITICAL | 9.0 | CWE-862 | A01:2021 |
 | F-004 | Vulnerable dependencies: 8 critical / 49 high advisories (SCA) | CRITICAL | 9.3 | CWE-1395 | A06:2021 |
@@ -212,15 +215,15 @@ Keep the body (1–8) self-contained; put the bulk here.*
 ## A.2 Detailed Findings (§6, filled)
 
 ### F-001 [CRITICAL] Hardcoded cookie/session signing secret enables session forgery
-- **Severity:** CVSS v4.0 9.9 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:H/SI:N/SA:N`) · CWE-798 · OWASP A02:2021 · ASVS v5.0.0-11.4.1 · WSTG WSTG-CONF-05
+- **Severity:** CVSS v4.0 9.9 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:H/SI:N/SA:N`) · CWE-798 · OWASP A07:2021 · ASVS v5.0.0-13.3.1 · WSTG WSTG-SESS-01
 - **Location:** `src/main.ts:55` (cookie secret), `src/main.ts:65` (session secret); consumed by `src/guards/auth.guard.ts:86,215`
 - **Impact:** Anyone who can read the repo (or its git history) can sign a valid `httpOnly` `authSessionID` cookie pointing at any victim's active Redis session → full account takeover without credentials.
 - **Confidence:** confirmed
 - **Evidence:**
   ```ts
-  // src/main.ts:55,65 — the signing secret is a hardcoded literal (value REDACTED, len=43, committed to git)
-  await app.register(cookie,  { secret: '[redacted]', /* len=43 */ parseOptions: { httpOnly: true, secure: true, sameSite: 'lax' } });
-  await app.register(session, { secret: '[redacted]', /* same value, len=43 */ saveUninitialized: false });
+  // src/main.ts:55,65 — the signing secret is a hardcoded literal (value redacted as `k9...[len=43]`, committed to git)
+  await app.register(cookie,  { secret: 'k9...[len=43]', parseOptions: { httpOnly: true, secure: true, sameSite: 'lax' } });
+  await app.register(session, { secret: 'k9...[len=43]', /* same value */ saveUninitialized: false });
   // identity is the client cookie only:
   //   sessionId = cookies['authSessionID'];  redisService.getSession('session:' + sessionId)
   ```
@@ -228,10 +231,10 @@ Keep the body (1–8) self-contained; put the bulk here.*
   1. Move the secret to an environment variable; **rotate it immediately** (invalidates all sessions).
   2. Never commit it; add a pre-commit secret scan (gitleaks / detect-secrets).
   3. Prefer a server-issued session ID bound to the browser (issue the cookie only in the OAuth callback request).
-- **References:** CWE-798; OWASP A02:2021; OWASP ASVS v5.0.0-11.4.1.
+- **References:** CWE-798; OWASP A07:2021; OWASP ASVS v5.0.0-13.3.1; OWASP WSTG WSTG-SESS-01.
 
 ### F-002 [CRITICAL] REST auth guard bypassed via URL substring match
-- **Severity:** CVSS v4.0 9.3 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:L/SC:N/SI:N/SA:N`) · CWE-862 · OWASP A01:2021 · ASVS v5.0.0-8.1.1 · WSTG WSTG-ATHZ-01
+- **Severity:** CVSS v4.0 9.3 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:L/SC:N/SI:N/SA:N`) · CWE-862 · OWASP A01:2021 · ASVS v5.0.0-8.2.1 · WSTG WSTG-ATHZ-02
 - **Location:** `src/guards/auth.guard.ts:200-213`
 - **Impact:** Unauthenticated access to effectively every REST route: any request whose URL contains `auth/login` as a substring (including the query string) skips the session check.
 - **Confidence:** confirmed
@@ -249,7 +252,7 @@ Keep the body (1–8) self-contained; put the bulk here.*
 - **Remediation:**
   1. Match on `req.path` (path only, no query) with exact or anchored-prefix rules, or a route allow-list.
   2. Never substring-match `originalUrl`.
-- **References:** CWE-862; OWASP A01:2021; OWASP WSTG WSTG-ATHZ-01.
+- **References:** CWE-862; OWASP A01:2021; OWASP ASVS v5.0.0-8.2.1; OWASP WSTG WSTG-ATHZ-02.
 
 ### F-004 [CRITICAL] Vulnerable dependencies: 8 critical / 49 high advisories (SCA)
 - **Severity:** CVSS v4.0 9.3 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N`) · CWE-1395 · OWASP A06:2021 · ASVS v5.0.0-15.1.1 · WSTG _— (SCA: no WSTG equivalent)_
@@ -258,10 +261,13 @@ Keep the body (1–8) self-contained; put the bulk here.*
 - **Confidence:** confirmed
 - **Evidence:**
   ```
-  # SCA evidence: package + installed version (from lockfile) → advisory
+  # SCA evidence: package@installed version (lockfile) → advisory ID — dependency path
   piscina@4.6.1          → CRITICAL  GHSA-67c8-pqhq-4rmx (prototype-pollution → RCE; fixed >=4.9.4)
+                           path: app > @app/workers > piscina@4.6.1
   @fastify/middie@8.3.1  → CRITICAL  GHSA-72c6-fx6q-fr5w (middleware auth bypass in child scopes; fixed >=9.3.2)
+                           path: app > @nestjs/platform-fastify > @fastify/middie@8.3.1
   axios@1.7.2            → HIGH      GHSA-8hc4-vh64-cxmj (SSRF; <=1.7.3) + proxy-auth leak cluster
+                           path: app > @nestjs/axios > axios@1.7.2
   ```
 - **Remediation:**
   1. Upgrade: `piscina >=4.9.4`, `@fastify/middie >=9.3.2` (via `@nestjs/platform-fastify`), `axios >=1.20`.
