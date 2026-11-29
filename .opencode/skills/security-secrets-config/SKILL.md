@@ -48,6 +48,7 @@ The same key/value patterns (step 3) apply to all tracked source files, not just
 - Service-specific prefixes: `AKIA[0-9A-Z]{16}` (AWS), `eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.` (JWT), `gh[pousr]_[A-Za-z0-9]{20,}` (GitHub), `sk_live`/`rk_live` (Stripe), `xox[baprs]-` (Slack), long `sk-` keys (OpenAI-style).
 - Connection strings with embedded credentials: `(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?|mssql|sqlserver)://[^\s:'"]+:[^@\s'"]+@`
 - Private keys: `-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`
+- PII / topology literals (information-disclosure class, distinct from credentials): email addresses in tracked source or bundled data — `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}` outside docs/tests; a literal email list (array, JSON value inlined into a client bundle) is itself a finding — cite the container and redact each address (first 2 chars + length) like a secret; internal hostnames/URLs (`*.local`, RFC1918 ranges, internal domains) in tracked config/scripts/Dockerfiles are topology exposure — cite file:line + key name, redact the specific value the same way.
 - Entropy fallback: a credential-looking name assigned `[\w/+]{32,}` when nothing above matched.
 
 **Step 4 — placeholder vs live (per value):**
@@ -55,18 +56,19 @@ The same key/value patterns (step 3) apply to all tracked source files, not just
 - Live-looking: length ≥ 16 (≥ 8 for a password in a production context); mixed case + digits; base64/base64url shape; a service prefix from step 3; a 32-char random token.
 - **When unsure, treat as live.** A false positive costs one rotation call; a false negative is a missed compromise.
 
-**Step 5 — secrets in logs** (CWE-532): `console.log`/`logger.*` printing objects or fields named `session|token|credential|password|cookie` — especially whole session objects (they carry access + refresh tokens). Cite the log call, not the logged values.
+**Step 5 — secrets in logs** (CWE-532): `console.log`/`logger.*` in auth/session/credential modules printing (a) objects or fields named `session|token|credential|password|cookie` — especially whole session objects (they carry access + refresh tokens); (b) URLs — login/auth/redirect URLs routinely carry sensitive `state`, code, or tenant params; (c) stringified error objects (`JSON.stringify(error)`) — error payloads can carry token material. Cite the log call, not the logged values.
 
 CWE mapping: hard-coded credential → CWE-798; password literal → CWE-259; secret stored in a tracked file → CWE-312.
 
 ### 2. Dangerous configuration
 
-- **TLS verification off** (CWE-327 / CWE-319). Grep **all tracked files including package managers' scripts** (`package.json`/yarn scripts, not just source):
+- **TLS verification off** (CWE-327 / CWE-319). Grep **all tracked files including every script surface** (root `package.json`/yarn scripts, AND monorepo workspace manifests — Nx `project.json`/`workspace.json`, turborepo `turbo.json` pipelines — not just source):
   - `NODE_TLS_REJECT_UNAUTHORIZED` (any 0/false — including `cross-env NODE_TLS_REJECT_UNAUTHORIZED=0` inside an npm script), `rejectUnauthorized: false`, `secure: false`, `insecure: true` in https/tls/request config.
   - Python: `verify=False`, `ssl._create_unverified_context`, `CERT_NONE`. Go: `InsecureSkipVerify: true`. Java: no-op `X509TrustManager` / trust-all / `setHostnameVerifier`. Shell: `curl -k`, `wget --no-check-certificate` in committed scripts.
 - **Plaintext HTTP in prod paths** (CWE-319): `http://` URLs pointing at backend/auth/data endpoints (not `localhost`/`127.0.0.1`); base URLs in config with no scheme enforcement; redirects or service URLs defaulting to http.
 - **Debug/verbose/exposed surface** (CWE-200): `DEBUG=*` or broad debug envs in committed config or Dockerfiles; `NODE_ENV=development` baked into prod images; `--inspect`/`--reload` on prod entrypoints; `DEBUG=True` (Django); verbose error pages; **feature exposure**: GraphQL introspection / admin playground / studio enabled outside local dev — check both the code default and the committed env values (e.g. introspection `true` + introspection-auth `false`); unauthenticated health/admin endpoints.
 - **Permissive file permissions in scripts** (CWE-732): `chmod 777`/`chmod 666`/`os.chmod(path, 0o777)`; `umask 000`; secret/token files written without a `0600`-style mode; `set -x` around secret-handling code (the trace prints values).
+- **Container image hygiene (CWE-250 / CWE-200)**: in every tracked `Dockerfile`/`Containerfile` (and compose files): no `USER` directive — or `USER root`/default root at runtime — so the image runs as root; `EXPOSE` on plain-HTTP or privileged ports with no TLS-terminating edge; proxy envs (`http_proxy`/`https_proxy`/`no_proxy`, incl. upper-case) leaking internal proxy endpoints or internal topology; secrets passed as `ARG` (build args persist in image history — flag credential-looking `ARG` names even when used only at build time); default entrypoint/CMD that writes secrets (pair with the CWE-732 check).
 
 ### 3. CORS
 
