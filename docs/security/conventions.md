@@ -169,7 +169,7 @@ when the root cause matches; any other CWE is allowed if it is the accurate root
 | CWE-613 | Insufficient Session Expiration | Token or session never expires, logout does not invalidate | authn-authz |
 | CWE-614 | Sensitive Cookie Without 'Secure' Attribute | Missing Secure / HttpOnly / SameSite flags | secrets-config |
 | CWE-942 | Permissive Cross-domain Policy with Untrusted Domains | `Access-Control-Allow-Origin: *` with credentials | secrets-config |
-| CWE-1021 | Improper Restriction of Rendered UI Layers (Clickjacking) | Missing `X-Frame-Options` / CSP `frame-ancestors` | secrets-config |
+| CWE-1021 | Improper Restriction of Rendered UI Layers or Frames | Clickjacking: missing `X-Frame-Options` / CSP `frame-ancestors` | secrets-config |
 | CWE-601 | URL Redirection to Untrusted Site ('Open Redirect') | Unvalidated redirect parameter | sast |
 | CWE-1104 | Use of Unmaintained Third Party Components | Abandoned or deprecated dependency | sca |
 | CWE-1395 | Dependency on Vulnerable Third-Party Component | Dependency with a known CVE | sca |
