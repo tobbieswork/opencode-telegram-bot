@@ -28,7 +28,7 @@
     "test:unit-session": "tsx scripts/test-session.ts",
     "test:unit-browse": "tsx scripts/test-browse.ts",
     "test:cmd": "tsx scripts/test-cmd.ts",
-    "test:security": "tsx scripts/test-security-run.ts",
+    "test:security": "tsx scripts/test-security-run.ts && tsx scripts/test-security-dast.ts",
     "test:schedule": "tsx scripts/test-schedule.ts",
     "advisor:doctor": "tsx scripts/advisor-doctor.ts",
     "test:advisor": "tsx scripts/test-advisor.ts",

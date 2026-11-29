@@ -73,6 +73,12 @@ export interface Config {
    * workers are stopped). 0/negative is clamped to a minimum of 1 minute.
    */
   securityRunMaxMinutes: number;
+  /** DAST (T8) host allowlist (hostnames). Empty = allow any resolving host (denylist + gate still apply). */
+  dastHosts: string[];
+  /** DAST (T8) denylist (hostnames or IPv4 CIDRs). Beats the allowlist and opt-ins. */
+  dastDeny: string[];
+  /** DAST (T8) default rate (rps) when the RoE states none. Capped at the S3 ceiling (5). */
+  dastDefaultRps: number;
   /** Git worktree isolation for writing workers: "auto" (when another writer shares the repo), "always", "off". */
   worktreeMode: "auto" | "always" | "off";
   /** Port of the Manager's local MCP bridge (0 = pick a free one). */
@@ -310,6 +316,15 @@ export function loadConfig(root: string): Config {
     managerDir: resolve(process.env.OPENCODE_TG_MANAGER_DIR?.trim() || resolve(root, "data/manager")),
     maxWorkers: parseIntSetting("OPENCODE_TG_MAX_WORKERS", 5, 1),
     securityRunMaxMinutes: parseIntSetting("OPENCODE_TG_SECURITY_RUN_MAX_MINUTES", 60, 1),
+    // DAST (T8): host allowlist + denylist, and the default rate when the RoE
+    // states none (never above the S3 ceiling of 5 rps — that one is hard).
+    dastHosts: process.env.OPENCODE_TG_DAST_HOSTS
+      ? process.env.OPENCODE_TG_DAST_HOSTS.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)
+      : [],
+    dastDeny: process.env.OPENCODE_TG_DAST_DENY
+      ? process.env.OPENCODE_TG_DAST_DENY.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)
+      : [],
+    dastDefaultRps: Math.min(5, parseIntSetting("OPENCODE_TG_DAST_DEFAULT_RPS", 5, 1)),
     worktreeMode: parseWorktreeMode(process.env.OPENCODE_TG_WORKTREE),
     bridgePort: parseIntSetting("OPENCODE_TG_BRIDGE_PORT", 0, 0),
     autoClose: process.env.OPENCODE_TG_AUTO_CLOSE !== "0",
