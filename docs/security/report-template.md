@@ -126,6 +126,11 @@ No finding without evidence. Secrets redacted (S4).*
 
 > **CVSS v4.0 vector template** — all 11 base metrics are mandatory (conventions §1.2):
 > `CVSS:4.0/AV:<N|A|L|P>/AC:<L|H>/AT:<N|P>/PR:<N|L|H>/UI:<N|P|A>/VC:<H|L|N>/VI:<H|L|N>/VA:<H|L|N>/SC:<H|L|N>/SI:<H|L|N>/SA:<H|L|N>`
+>
+> **The score must be the official computation of the stated vector** (FIRST `cvss`
+> library, e.g. `CVSS4(vector).scores()`), never an estimate — a wrong number next to a
+> valid vector is worse than no number. For aggregate findings (e.g. an SCA cluster), the
+> vector represents the worst constituent and the score must match it.
 
 ### F-### [<CRITICAL|HIGH|MEDIUM|LOW|NONE>] <title>
 - **Severity:** CVSS v4.0 <score> (<band>) (<`CVSS:4.0/…` full vector>) · CWE-<n> · OWASP <A##:2021> · ASVS <v5.0.0-<ch>.<sec>.<req>> · WSTG <WSTG-<CAT>-<NN>> _(empty for SCA)_
@@ -194,10 +199,10 @@ Keep the body (1–8) self-contained; put the bulk here.*
 
 | ID | Title | Severity | CVSS | CWE | OWASP Top-10 |
 |---|---|---|---|---|---|
-| F-001 | Hardcoded cookie/session signing secret enables session forgery | CRITICAL | 9.3 | CWE-798 | A02:2021 |
-| F-002 | REST auth guard bypassed via URL substring match | CRITICAL | 9.1 | CWE-862 | A01:2021 |
+| F-001 | Hardcoded cookie/session signing secret enables session forgery | CRITICAL | 9.9 | CWE-798 | A02:2021 |
+| F-002 | REST auth guard bypassed via URL substring match | CRITICAL | 9.3 | CWE-862 | A01:2021 |
 | F-003 | Declared authorization layer never enforced | CRITICAL | 9.0 | CWE-862 | A01:2021 |
-| F-004 | Vulnerable dependencies: 8 critical / 49 high advisories (SCA) | HIGH | 7.5 | CWE-1395 | A06:2021 |
+| F-004 | Vulnerable dependencies: 8 critical / 49 high advisories (SCA) | CRITICAL | 9.3 | CWE-1395 | A06:2021 |
 | F-005 | Path traversal / arbitrary file write in chunk upload | HIGH | 7.2 | CWE-22 | A01:2021 |
 
 > Full §6 blocks below for **F-001**, **F-002** (static CRITICALs) and **F-004** (the SCA
@@ -207,7 +212,7 @@ Keep the body (1–8) self-contained; put the bulk here.*
 ## A.2 Detailed Findings (§6, filled)
 
 ### F-001 [CRITICAL] Hardcoded cookie/session signing secret enables session forgery
-- **Severity:** CVSS v4.0 9.3 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:H/SI:N/SA:N`) · CWE-798 · OWASP A02:2021 · ASVS v5.0.0-11.4.1 · WSTG WSTG-CONF-05
+- **Severity:** CVSS v4.0 9.9 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:H/SI:N/SA:N`) · CWE-798 · OWASP A02:2021 · ASVS v5.0.0-11.4.1 · WSTG WSTG-CONF-05
 - **Location:** `src/main.ts:55` (cookie secret), `src/main.ts:65` (session secret); consumed by `src/guards/auth.guard.ts:86,215`
 - **Impact:** Anyone who can read the repo (or its git history) can sign a valid `httpOnly` `authSessionID` cookie pointing at any victim's active Redis session → full account takeover without credentials.
 - **Confidence:** confirmed
@@ -226,7 +231,7 @@ Keep the body (1–8) self-contained; put the bulk here.*
 - **References:** CWE-798; OWASP A02:2021; OWASP ASVS v5.0.0-11.4.1.
 
 ### F-002 [CRITICAL] REST auth guard bypassed via URL substring match
-- **Severity:** CVSS v4.0 9.1 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:L/SC:N/SI:N/SA:N`) · CWE-862 · OWASP A01:2021 · ASVS v5.0.0-8.1.1 · WSTG WSTG-ATHZ-01
+- **Severity:** CVSS v4.0 9.3 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:L/SC:N/SI:N/SA:N`) · CWE-862 · OWASP A01:2021 · ASVS v5.0.0-8.1.1 · WSTG WSTG-ATHZ-01
 - **Location:** `src/guards/auth.guard.ts:200-213`
 - **Impact:** Unauthenticated access to effectively every REST route: any request whose URL contains `auth/login` as a substring (including the query string) skips the session check.
 - **Confidence:** confirmed
@@ -246,8 +251,8 @@ Keep the body (1–8) self-contained; put the bulk here.*
   2. Never substring-match `originalUrl`.
 - **References:** CWE-862; OWASP A01:2021; OWASP WSTG WSTG-ATHZ-01.
 
-### F-004 [HIGH] Vulnerable dependencies: 8 critical / 49 high advisories (SCA)
-- **Severity:** CVSS v4.0 7.5 (High) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:N/VI:L/VA:N/SC:H/SI:H/SA:N`) · CWE-1395 · OWASP A06:2021 · ASVS v5.0.0-15.1.1 · WSTG _— (SCA: no WSTG equivalent)_
+### F-004 [CRITICAL] Vulnerable dependencies: 8 critical / 49 high advisories (SCA)
+- **Severity:** CVSS v4.0 9.3 (Critical) (`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N`) · CWE-1395 · OWASP A06:2021 · ASVS v5.0.0-15.1.1 · WSTG _— (SCA: no WSTG equivalent)_
 - **Location:** `package.json` / `package-lock.json`
 - **Impact:** Reachable RCE primitives and middleware/auth bypasses in dependencies used on the request path (e.g. a prototype-pollution gadget, a child-scope middleware auth bypass, an HTTP-client SSRF/credential-leak cluster).
 - **Confidence:** confirmed
