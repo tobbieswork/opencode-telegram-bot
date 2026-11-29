@@ -78,9 +78,9 @@ Each discipline is a loadable skill; the manager runs them as workers, in parall
 ### T4 Reporting
 - T4.1 The system shall assemble a single Markdown report using the PTES-structured template (section 6), with a severity histogram in the executive summary and the worst finding named in its first sentences.
 - T4.2 Every finding shall carry evidence: file:line (static), a reproducible request/response (dynamic), or for SCA the package, installed version, advisory ID and dependency path. No finding is emitted without evidence. Positive findings (T4.3) cite the file:line or request that shows the control working.
+- T4.3 The report shall include positive findings (controls that work) and a prioritized remediation roadmap.
 - T4.4 The report shall be delivered as a file, and sent only to the owner (private chat), never to a group or forum topic. Reports are stored under `data/security-reports/` (gitignored, mode 0600) and kept 30 days unless the owner keeps them.
 - T4.5 Each finding shall carry a confidence (confirmed / probable / needs-review). Findings the owner marks false-positive are recorded with a reason and suppressed on later runs of the same repo.
-- T4.3 The report shall include positive findings (controls that work) and a prioritized remediation roadmap.
 
 ### T5 Retest
 - T5.1 After remediation, the system shall re-run only the discipline that produced each selected finding, against the same file/endpoint, and record proof of remediation (or that it persists) in the report. Retest of a DAST finding needs a fresh RoE confirmation.
