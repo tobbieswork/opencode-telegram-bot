@@ -32,6 +32,7 @@ import {
   handleVariantCallback,
   resolveModel,
   applyModelAndVariant,
+  findInCatalog,
   applyMode,
 } from "../src/commands/model.js";
 
@@ -121,6 +122,13 @@ const CONV3 = convKey(44);
 const CB = (data: string, id = "cb1"): any => ({ id, data, from: { id: 42 } });
 
 async function main(): Promise<void> {
+  // ── findInCatalog (pure) ───────────────────────────────────────────────
+  {
+    check("findInCatalog: matches by id, lenient on providerID", findInCatalog(MODELS3, { id: "beta", providerID: "whatever" })?.providerID === "prov");
+    check("findInCatalog: null when absent", findInCatalog(MODELS3, { id: "nope", providerID: "p" }) === null);
+    check("findInCatalog: empty catalog → null", findInCatalog([], { id: "beta", providerID: "p" }) === null);
+  }
+
   // ── renderModelPage (pure) ─────────────────────────────────────────────
   {
     const v = renderModelPage(MODELS12, 0, undefined, "m1");
@@ -178,11 +186,11 @@ async function main(): Promise<void> {
     check("resolveModel: nothing set → null", r4 === null);
 
     const b2 = makeBot();
-    b2.st.set(CONV, { model: { id: "m1", providerID: "p" }, variant: "hi", sessionID: "ses_1" });
+    b2.st.set(CONV, { model: { id: "alpha", providerID: "p" }, variant: "hi", sessionID: "ses_1" });
     await applyModelAndVariant(b2.bot, "ses_1", b2.st.get(CONV));
     check("applyModelAndVariant: sets model + explicit variant", b2.setModelCalls.length === 1 && b2.setModelCalls[0].model.variant === "hi", JSON.stringify(b2.setModelCalls));
 
-    b2.st.set(CONV2, { model: { id: "m1", providerID: "p" }, sessionID: "ses_2" });
+    b2.st.set(CONV2, { model: { id: "alpha", providerID: "p" }, sessionID: "ses_2" });
     await applyModelAndVariant(b2.bot, "ses_2", b2.st.get(CONV2));
     check("applyModelAndVariant: defaults to cfg.defaultVariant", b2.setModelCalls[1]?.model.variant === "default", JSON.stringify(b2.setModelCalls[1]));
 
@@ -190,6 +198,19 @@ async function main(): Promise<void> {
     (b2.bot as any).oc.getSession = async () => null;
     await applyModelAndVariant(b2.bot, "ses_3", b2.st.get(CONV3));
     check("applyModelAndVariant: no resolvable model → no setModel", b2.setModelCalls.length === 2, `len=${b2.setModelCalls.length}`);
+
+    // A model that dropped out of the live catalog (provider-side retirement)
+    // is not applied: no doomed setModel, the session keeps its current model.
+    b2.st.set(CONV3, { model: { id: "retired", providerID: "p" }, sessionID: "ses_3" });
+    await applyModelAndVariant(b2.bot, "ses_3", b2.st.get(CONV3));
+    check("applyModelAndVariant: model no longer in catalog (retired) → no setModel", b2.setModelCalls.length === 2, `len=${b2.setModelCalls.length}`);
+
+    // Harnesses without oc.listModels keep the old best-effort behaviour.
+    const b3 = makeBot();
+    delete (b3.bot as any).oc.listModels;
+    b3.st.set(CONV, { model: { id: "any", providerID: "p" }, sessionID: "ses_9" });
+    await applyModelAndVariant(b3.bot, "ses_9", b3.st.get(CONV));
+    check("applyModelAndVariant: no listModels on ctx.oc → still applies", b3.setModelCalls.length === 1, JSON.stringify(b3.setModelCalls));
   }
 
   // ── applyMode / applyVariant (shared primitives) ───────────────────────
@@ -247,6 +268,7 @@ async function main(): Promise<void> {
   // ── mdl: callbacks ─────────────────────────────────────────────────────
   {
     const { bot, st, rec, setModelCalls } = makeBot();
+    (bot as any).oc.listModels = async () => [...MODELS3, M("m1")]; // picker below is built from MODELS12
     st.set(CONV, { sessionID: "ses_3" });
     await showModelPicker(bot, CONV, MODELS12, 0);
 
@@ -307,6 +329,7 @@ async function main(): Promise<void> {
   // ── /variants ──────────────────────────────────────────────────────────
   {
     const { bot, st, rec, setModelCalls } = makeBot();
+    (bot as any).oc.listModels = async () => [...MODELS3, M("m1")];
     st.set(CONV, { model: { id: "m1", providerID: "p" }, variant: "low", sessionID: "ses_6" });
     await cmdVariants(bot, CONV, "", st.get(CONV));
     check("cmdVariants: no arg → lists variants, marks current", rec.sent[0].text.includes("▶️ <code>low</code>") && rec.sent[0].text.includes("<code>high</code>") && rec.sent[0].text.includes("<code>m1</code>"));
