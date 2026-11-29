@@ -97,6 +97,9 @@ import {
 } from "./commands/model.js";
 import { cmdReboot, handleRebootCallback, cmdStatus, cmdContext, cmdUsage } from "./commands/admin.js";
 import { cmdCmd, handleCmdRun, handleCmdCancel, shCallback, shCancelCallback } from "./commands/cmd.js";
+import { securityCmd, handleSecurityConfirm, handleSecurityCancel, secCb, secCancelCb } from "./commands/security.js";
+import { SecurityRunManager } from "./security/run.js";
+import type { Discipline } from "./security/briefs.js";
 import { cmdSchedule, handleScheduleCallback, schCb } from "./commands/schedule.js";
 import { Advisor } from "./advisor/advisor.js";
 import { cmdHelp, cmdHealth, cmdNote, cmdRotation, handleNoteCallback, cmdLang, cmdStyle } from "./commands/meta.js";
@@ -587,6 +590,8 @@ export class Bot {
 
   /** Worker topics + the Manager agent (multi-session layer). */
   public orch: Orchestrator;
+  /** T7 (security-team-agent): the /security run state machine. */
+  public security: SecurityRunManager;
   /** Schedules, in their own file (data/schedules.json) — /clear must never touch them. */
   public scheduleStore: ScheduleStore;
   /** Per-user preferences (data/users.json) — language, etc. */
@@ -636,6 +641,13 @@ export class Bot {
       onSpecCheckpoint: (wc, st) => {
         void specAutoContinue(this, wc, st);
       },
+      onSecurityWorkerFinished: (wc, st) => {
+        const sr = this.st.peek(wc)?.worker?.securityRun;
+        if (sr) void this.security.onWorkerFinished(sr.runId, sr.discipline as Discipline, st);
+      },
+      onAnyWorkerFinished: (wc) => {
+        void this.security.pumpChat(wc);
+      },
       noteNextStepMessage: (conv, id, residual) => this.noteNextStepMessage(conv, id, residual),
       applyModelAndVariant: (sid, state) => this.applyModelAndVariant(sid, state),
       prepareNotes: (conv, sid) => prepareNotesTurn(this, conv, sid),
@@ -660,6 +672,23 @@ export class Bot {
         this.cancelAllReminders(conv);
       },
     });
+    // T7 (security-team-agent): the /security run state machine. State lives
+    // on disk (data/security-runs/); this instance only holds wall-clock timers.
+    this.security = new SecurityRunManager({
+      dataDir: dirname(this.cfg.stateFile),
+      root: this.cfg.opencodeDirectory,
+      maxWorkers: this.cfg.maxWorkers,
+      maxMinutes: this.cfg.securityRunMaxMinutes,
+      busy: (chat) => this.orch.workersOf(chat).filter(([, ws]) => ws.worker && BUSY.includes(ws.worker.status)).length,
+      workerBusy: (wc) => {
+        const w = this.st.peek(wc)?.worker;
+        return !!w && BUSY.includes(w.status);
+      },
+      spawn: (chat, spec) => this.orch.spawn(chat, spec).then((r) => r.conv),
+      stop: (wc) => this.orch.stopSecurityWorker(wc),
+      send: (conv, html) => this.sendHtml(conv, html),
+      sendDoc: (uid, path, caption) => this.tg.sendDocument(uid, path, caption),
+    });
     // A forum topic deleted in the UI sends no Telegram event (Bot API 10.3 has
     // none) — the only signal is a send into it failing with "message thread
     // not found". Retire the conversation (state/session/worktree) on first hit.
@@ -682,6 +711,9 @@ export class Bot {
     );
     // Resume any pending-prompt reminder nudges that were scheduled before a restart.
     this.resumePromptReminders();
+    // T7 (security-team-agent): re-arm in-flight /security runs (and purge
+    // 30-day-old artifacts) after a restart.
+    void this.security.recover().catch((e) => warn("security recover:", e?.message ?? e));
     // Start the /schedule tick engine alongside the reminder re-arm (both are
     // startup "re-arm" concerns). Guarded on the cfg.schedule toggle.
     if (this.cfg.schedule) {
@@ -913,6 +945,15 @@ export class Bot {
   }
   public handleCmdCancel(cb: CallbackQuery, conv: ConvKey, answer: (t?: string) => void, messageId?: number): Promise<void> {
     return handleCmdCancel(this, cb, conv, answer, messageId);
+  }
+  /** T7 (security-team-agent): confirm -> start the run. */
+  public handleSecurityConfirm(cb: CallbackQuery, conv: ConvKey, token: string, answer: (t?: string) => void, messageId?: number): Promise<void> {
+    return handleSecurityConfirm(this, cb, conv, answer, token, messageId);
+  }
+
+  /** T7 (security-team-agent): cancel the confirm card. */
+  public handleSecurityCancel(cb: CallbackQuery, conv: ConvKey, answer: (t?: string) => void, messageId?: number): Promise<void> {
+    return handleSecurityCancel(this, cb, conv, answer, messageId);
   }
 
   // ── Uptime monitor + reboot ─────────────────────────────────────────────────
@@ -2239,6 +2280,8 @@ export class Bot {
         return cmdReboot(this, conv);
       case "/cmd":
         return cmdCmd(this, conv, arg, uid);
+      case "/security":
+        return securityCmd(this, conv, arg, uid ?? 0);
       case "/status":
         return cmdStatus(this, conv, state);
       case "/health":
@@ -4022,6 +4065,8 @@ export function registerBotCallbacks(): void {
   registerCallback(rebootCallback, (ctx, cb) => ctx.bot.handleRebootCallback(cb, ctx.conv, ctx.answer, ctx.messageId), "uptime.ts (reboot flow)");
   registerCallback(shCallback, (ctx, cb, token) => ctx.bot.handleCmdRun(cb, ctx.conv, token as string, ctx.answer, ctx.messageId), "commands/cmd.ts (shell run)");
   registerCallback(shCancelCallback, (ctx, cb) => ctx.bot.handleCmdCancel(cb, ctx.conv, ctx.answer, ctx.messageId), "commands/cmd.ts (shell cancel)");
+  registerCallback(secCb, (ctx, cb, a) => ctx.bot.handleSecurityConfirm(cb, ctx.conv, a.token, ctx.answer, ctx.messageId), "commands/security.ts (security run confirm)");
+  registerCallback(secCancelCb, (ctx, cb) => ctx.bot.handleSecurityCancel(cb, ctx.conv, ctx.answer, ctx.messageId), "commands/security.ts (security run cancel)");
   // T4 group 2 — confirm / kill / prune prefixes.
   registerCallback(rotCb, (ctx, cb) => ctx.bot.handleRotationCallback(cb, ctx.conv, ctx.answer, ctx.messageId), "bot.ts (manager rotation)");
   registerCallback(permCb, (ctx, cb) => ctx.bot.handlePermissionCallback(cb, ctx.conv, ctx.answer, ctx.messageId), "bot.ts (permission prompts)");

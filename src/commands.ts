@@ -85,6 +85,7 @@ export const COMMANDS: BotCommand[] = [
   { cmd: "stop", desc: "Dừng task đang chạy", descEn: "Stop the running task", button: "⏹ Dừng", buttonEn: "⏹ Stop", group: "control" },
   { cmd: "btw", arg: "<câu hỏi>", argEn: "<question>", desc: "Hỏi nhanh trên phiên tạm — không lẫn ngữ cảnh manager", descEn: "Quick question on a temp session — no manager context", group: "control" },
   { cmd: "ask", arg: "[claude|gemini] <câu hỏi>", argEn: "[claude|gemini] <question>", desc: "Hỏi cố vấn Claude/Gemini — topic riêng, hỏi tiếp được", descEn: "Ask the Claude/Gemini advisor — own topic, follow-ups ok", group: "control" },
+  { cmd: "security", arg: "[path]", argEn: "[path] | <disc> [path]", desc: "Chạy bảo mật trên repo (chỉ đọc) — báo cáo gửi chat riêng", descEn: "Security scan of a repo (read-only) — report to your private chat", group: "control" },
   { cmd: "review", arg: "[PR|branch|commit]", desc: "Review code (chỉ đọc, chạy skill review-code)", descEn: "Review code (read-only, runs review-code skill)", group: "control" },
   { cmd: "context", aliases: ["ctx"], desc: "Ảnh chụp phiên hiện tại (usage + files)", descEn: "Snapshot of the current session (usage + files)", button: "📸 Context", group: "control" },
   { cmd: "usage", desc: "Mức dùng context theo phiên + cảnh báo gần tràn", descEn: "Context usage per session + near-overflow warning", button: "📊 Usage", group: "control" },
