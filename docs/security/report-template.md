@@ -12,7 +12,7 @@ How to use this template (read first, then remove this comment block from the ou
 - Citation formats are pinned in docs/security/conventions.md — see the "Finding fields"
   reference below. Do not invent formats or bump standard editions.
 - SECRETS (spec S4 / T2.3): never print a secret value. Show redacted forms only,
-  as `<first2>...[len=N]` (spec T2.3), e.g. `sk...[len=43]`, or a hash prefix
+  as `<first2>…[len=N]` (spec T2.3), e.g. `sk…[len=43]`, or a hash prefix
   `hash:9f2a...`. Never show more than the first two characters. If the source quotes
   even a partial secret, replace it.
 - DELIVERY (spec T4.4): the report goes only to the owner's private chat, as a file;
@@ -194,7 +194,7 @@ Keep the body (1–8) self-contained; put the bulk here.*
 > **This is a worked example for the template, not part of a generated report.** It is a
 > condensed version of a real calibration run (a NestJS BFF, static/gray-box). The §5
 > table is filled and three complete §6 blocks are shown. **All secret values are
-> redacted** (`<first2>...[len=N]`) per spec S4/T2.3. Severity/scores are assigned per the
+> redacted** (`<first2>…[len=N]`) per spec S4/T2.3. Severity/scores are assigned per the
 > conventions; the three blocks collectively cover every finding field, including the
 > SCA case where `WSTG` is empty.
 
@@ -221,9 +221,9 @@ Keep the body (1–8) self-contained; put the bulk here.*
 - **Confidence:** confirmed
 - **Evidence:**
   ```ts
-  // src/main.ts:55,65 — the signing secret is a hardcoded literal (value redacted as `k9...[len=43]`, committed to git)
-  await app.register(cookie,  { secret: 'k9...[len=43]', parseOptions: { httpOnly: true, secure: true, sameSite: 'lax' } });
-  await app.register(session, { secret: 'k9...[len=43]', /* same value */ saveUninitialized: false });
+  // src/main.ts:55,65 — the signing secret is a hardcoded literal (value redacted as `k9…[len=43]`, committed to git)
+  await app.register(cookie,  { secret: 'k9…[len=43]', parseOptions: { httpOnly: true, secure: true, sameSite: 'lax' } });
+  await app.register(session, { secret: 'k9…[len=43]', /* same value */ saveUninitialized: false });
   // identity is the client cookie only:
   //   sessionId = cookies['authSessionID'];  redisService.getSession('session:' + sessionId)
   ```
