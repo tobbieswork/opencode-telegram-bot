@@ -469,6 +469,42 @@ async function main(): Promise<void> {
     check("A10: re-delivery went to data/security-reports", env.docs[0].path.startsWith(join(dataDir, "security-reports")));
   }
 
+  // ── A11b: lost-update race — the last two statics finish concurrently ────
+  {
+    const dataDir = join(tmp, "dataA11b");
+    const { mgr, env } = makeMgr({ dataDir, root: checkout });
+    const res = await mgr.startRun({ target, ownerUid: 42, conv: "42", lang: "en" });
+    const runId = res.ok ? res.run.runId : "";
+    await finish(mgr, env, runId, "recon");
+    await finish(mgr, env, runId, "secrets-config");
+    await finish(mgr, env, runId, "authn-authz");
+    // The last two statics reach a terminal status in the same tick — the
+    // production race: without per-run serialization both load the same
+    // snapshot, and each save clobbers the other's "done" mark.
+    const fire = (disc: string) => {
+      const sp = env.spawned.find((s) => s.name.startsWith(disc + "-"));
+      const w = sp ? env.workers.get(sp.conv) : undefined;
+      writeFileSync(mgr.outputFile(runId, disc as Discipline), `output of ${disc}\n`);
+      if (w) w.status = "done";
+      return mgr.onWorkerFinished(runId, disc as Discipline, "done");
+    };
+    const a = fire("sast");
+    const b = fire("sca");
+    await Promise.all([a, b]);
+    let run = mgr.load(runId)!;
+    check(
+      "A11b: both concurrent statics settled on disk",
+      run.disciplines["sast"].status === "done" && run.disciplines["sca"].status === "done",
+      JSON.stringify(run.disciplines),
+    );
+    check("A11b: run advanced to scoring (not stuck in static)", run.phase === "scoring" && env.spawned.length === 6, `phase=${run.phase} spawned=${env.spawned.length}`);
+    await finish(mgr, env, runId, "scoring");
+    await finish(mgr, env, runId, "report");
+    run = mgr.load(runId)!;
+    check("A11b: run delivers", run.phase === "delivered" && run.finalized === true, `phase=${run.phase}`);
+    check("A11b: no run-failure line posted", !env.sent.some((s) => s.html.includes("⛔")));
+  }
+
   // ── B: orchestrator integration ──────────────────────────────────────────
   {
     const base = join(tmp, "partB");

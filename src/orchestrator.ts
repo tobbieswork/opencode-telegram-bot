@@ -917,7 +917,7 @@ export class Orchestrator {
       // off mode makes no git call at all (byte-identical).
       fpBase: this.h.cfg.nextSteps && writes ? await gitFingerprint(directory) : undefined,
       specRun: spec.specRun,
-        securityRun: spec.securityRun,
+      securityRun: spec.securityRun,
       briefFp: spec.briefFp,
       createdAt: now,
       updatedAt: now,
