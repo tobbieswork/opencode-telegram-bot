@@ -43,16 +43,25 @@ The same key/value patterns (step 3) apply to all tracked source files, not just
 - Cross-check `.gitignore`: if it lists `.env` but the repo tracks `.env.local`, `.env.share`, `.env.production` etc., that gap is itself a finding (the ignore rule does not cover the tracked variants).
 - Sensitive **non-secret** values in tracked/shared files — internal hostnames/URLs, employee emails, project IDs — are an information-disclosure finding (lower severity). Cite file:line + key name; do not reprint the full values either.
 
-**Step 3 — key/value patterns** (`grep -nE` over tracked text files):
-- Generic assignments: `(password|passwd|pwd|secret|token|apikey|api_?key|access_?key|private_?key|auth|credential|signing|salt)\w*\s*[:=]\s*['"]?[A-Za-z0-9+/=_\-]{8,}`
+**Step 3 — key/value patterns** (locate with `grep -E`; **never print a matched line**):
+- **Never run raw `grep -n` (or `rg -n`, `git grep -n`) on secret patterns, and never print a matched line.** Allowed forms: `grep -lE` (file names only), `grep -cE` (counts), or `grep -HnoE … | awk -f redact.awk`, where the redactor prints only `file:line: KEY=<first2>…[len=N]`. Redactor (save it under the scratch dir, not in the target repo):
+  ```
+  # redact.awk — input is `grep -HnoE` output: file:line:match
+  { n=index($0,":"); f=substr($0,1,n-1); r=substr($0,n+1); n=index(r,":"); l=substr(r,1,n-1); m=substr(r,n+1)
+    sub(/^[^A-Za-z0-9]/,"",m); k=m; sub(/[[:space:]]*[:=].*/,"",k)
+    v=m; sub(/^[^:=]*[:=][[:space:]]*/,"",v); gsub(/^["']|["']$/,"",v)
+    print f":"l": "k"="substr(v,1,2)"…[len="length(v)"]" }
+  ```
+  Usage: `git ls-files -z | xargs -0 grep -HnoEi "$PATTERN" | awk -f redact.awk` (`-H` is required so the file name is always present).
+- Generic assignments (ERE; word boundary before the key, full key names, so `authorName = "…"` does not match): `(^|[^A-Za-z0-9])(password|passwd|pwd|secret|token|api_?key|apikey|access_?key|private_?key|auth_?(token|key|secret)|authorization|credential|signing_?key|salt)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*['"]?[A-Za-z0-9+/=_-]{8,}`
 - Service-specific prefixes: `AKIA[0-9A-Z]{16}` (AWS), `eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.` (JWT), `gh[pousr]_[A-Za-z0-9]{20,}` (GitHub), `sk_live`/`rk_live` (Stripe), `xox[baprs]-` (Slack), long `sk-` keys (OpenAI-style).
-- Connection strings with embedded credentials: `(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?|mssql|sqlserver)://[^\s:'"]+:[^@\s'"]+@`
-- Private keys: `-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`
-- PII / topology literals (information-disclosure class, distinct from credentials): email addresses in tracked source or bundled data — `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}` outside docs/tests; a literal email list (array, JSON value inlined into a client bundle) is itself a finding — cite the container and redact each address (first 2 chars + length) like a secret; internal hostnames/URLs (`*.local`, RFC1918 ranges, internal domains) in tracked config/scripts/Dockerfiles are topology exposure — cite file:line + key name, redact the specific value the same way.
-- Entropy fallback: a credential-looking name assigned `[\w/+]{32,}` when nothing above matched.
+- Connection strings with embedded credentials: `(postgres(ql)?|mysql|mongodb(\+srv)?|redis|amqps?|mssql|sqlserver)://[^[:space:]:'"]+:[^@[:space:]'"]+@` (locate with `grep -lE`/`-c`; the match itself contains the password)
+- Private keys: `grep -cE -- '-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----'` (count or `-l` only; the key body follows)
+- PII / topology literals (information-disclosure class, distinct from credentials): email addresses in tracked source or bundled data — `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}` (through the redactor) outside docs/tests; a literal email list (array, JSON value inlined into a client bundle) is itself a finding — cite the container and redact each address (first 2 chars + length) like a secret; internal hostnames/URLs (`*.local`, RFC1918 ranges, internal domains) in tracked config/scripts/Dockerfiles are topology exposure — cite file:line + key name, redact the specific value the same way.
+- Entropy fallback: a credential-looking name assigned `[A-Za-z0-9/+_]{32,}` when nothing above matched.
 
 **Step 4 — placeholder vs live (per value):**
-- Placeholder (safe to call out as a template marker): empty value; matches `changeme|change_me|placeholder|todo|your[_-]\w+|x{2,}|<[^>]+>|\$\{[^}]+\}` or references an env lookup (`process.env.X`, `os.environ[...]`); length < 8; single repeated char; a lone punctuation char (e.g. `_`).
+- Placeholder (safe to call out as a template marker): empty value; matches `changeme|change_me|placeholder|todo|your[_-][A-Za-z0-9_]+|x{2,}|<[^>]+>|\$\{[^}]+\}` or references an env lookup (`process.env.X`, `os.environ[...]`); length < 8; single repeated char; a lone punctuation char (e.g. `_`).
 - Live-looking: length ≥ 16 (≥ 8 for a password in a production context); mixed case + digits; base64/base64url shape; a service prefix from step 3; a 32-char random token.
 - **When unsure, treat as live.** A false positive costs one rotation call; a false negative is a missed compromise.
 
@@ -62,25 +71,25 @@ CWE mapping: hard-coded credential → CWE-798; password literal → CWE-259; se
 
 ### 2. Dangerous configuration
 
-- **TLS verification off** (CWE-327 / CWE-319). Grep **all tracked files including every script surface** (root `package.json`/yarn scripts, AND monorepo workspace manifests — Nx `project.json`/`workspace.json`, turborepo `turbo.json` pipelines — not just source):
+- **TLS verification off** (CWE-295 Improper Certificate Validation; WSTG-CRYP-01). Grep **all tracked files including every script surface** (root `package.json`/yarn scripts, AND monorepo workspace manifests — Nx `project.json`/`workspace.json`, turborepo `turbo.json` pipelines — not just source):
   - `NODE_TLS_REJECT_UNAUTHORIZED` (any 0/false — including `cross-env NODE_TLS_REJECT_UNAUTHORIZED=0` inside an npm script), `rejectUnauthorized: false`, `secure: false`, `insecure: true` in https/tls/request config.
   - Python: `verify=False`, `ssl._create_unverified_context`, `CERT_NONE`. Go: `InsecureSkipVerify: true`. Java: no-op `X509TrustManager` / trust-all / `setHostnameVerifier`. Shell: `curl -k`, `wget --no-check-certificate` in committed scripts.
-- **Plaintext HTTP in prod paths** (CWE-319): `http://` URLs pointing at backend/auth/data endpoints (not `localhost`/`127.0.0.1`); base URLs in config with no scheme enforcement; redirects or service URLs defaulting to http.
+- **Plaintext HTTP in prod paths** (CWE-319; WSTG-CRYP-03): `http://` URLs pointing at backend/auth/data endpoints (not `localhost`/`127.0.0.1`); base URLs in config with no scheme enforcement; redirects or service URLs defaulting to http.
 - **Debug/verbose/exposed surface** (CWE-200): `DEBUG=*` or broad debug envs in committed config or Dockerfiles; `NODE_ENV=development` baked into prod images; `--inspect`/`--reload` on prod entrypoints; `DEBUG=True` (Django); verbose error pages; **feature exposure**: GraphQL introspection / admin playground / studio enabled outside local dev — check both the code default and the committed env values (e.g. introspection `true` + introspection-auth `false`); unauthenticated health/admin endpoints.
-- **Permissive file permissions in scripts** (CWE-732): `chmod 777`/`chmod 666`/`os.chmod(path, 0o777)`; `umask 000`; secret/token files written without a `0600`-style mode; `set -x` around secret-handling code (the trace prints values).
+- **Permissive file permissions in scripts** (CWE-732 Incorrect Permission Assignment; WSTG-CONF-09): `chmod 777`/`chmod 666`/`os.chmod(path, 0o777)`; `umask 000`; secret/token files written without a `0600`-style mode; `set -x` around secret-handling code (the trace prints values).
 - **Container image hygiene (CWE-250 / CWE-200)**: in every tracked `Dockerfile`/`Containerfile` (and compose files): no `USER` directive — or `USER root`/default root at runtime — so the image runs as root; `EXPOSE` on plain-HTTP or privileged ports with no TLS-terminating edge; proxy envs (`http_proxy`/`https_proxy`/`no_proxy`, incl. upper-case) leaking internal proxy endpoints or internal topology; secrets passed as `ARG` (build args persist in image history — flag credential-looking `ARG` names even when used only at build time); default entrypoint/CMD that writes secrets (pair with the CWE-732 check).
 
 ### 3. CORS
 
 - Wildcard origin: `Access-Control-Allow-Origin: *`, `origin: '*'`, `allow_origins: ['*']`, `CORS_ALLOW_ALL_ORIGINS = True`, `allow_all_origins`.
 - **Origin reflection with credentials** (the common real shape): `credentials: true` (or `Access-Control-Allow-Credentials: true`) combined with `origin: true` / `origin: (origin) => origin` / a match-all `allow_origin_regex` — reflecting any origin with credentials is functionally wildcard-with-credentials.
-- Wildcard subdomain patterns: `https?://\*\.[\w.-]+` in an origins list.
+- Wildcard subdomain patterns: `https?://\*\.[A-Za-z0-9._-]+` in an origins list.
 - Missing allowlist: CORS enabled in prod config with no origin restriction at all.
 - Note credential-bearing custom headers in `allowedHeaders` (e.g. a header that carries cookie values) — they widen the surface.
 
 Per-stack locations: Express `app.use(cors({...}))` / `res.setHeader('Access-Control-Allow-Origin', …)`; Nest/Fastify `app.enableCors({...})` / `fastify.register(cors, {...})`; Flask `flask-cors`/`app.config`; FastAPI `CORSMiddleware(allow_origins=…)`; Django `settings.py` `CORS_*`; Spring `@CrossOrigin`/`CorsConfiguration`/`WebMvcConfigurer`; Go manual header writes or `rs/cors`/`gin-contrib/cors`.
 
-CWE mapping: wildcard/reflection with credentials → CWE-942.
+CWE mapping: wildcard/reflection with credentials → CWE-942. Test reference: WSTG-CLNT-07 (CORS), WSTG-CONF-08 (cross-domain policy files).
 
 ### 4. Security headers & cookie flags
 
@@ -88,12 +97,12 @@ Check each control for presence/absence and weakness, then locate where the fram
 
 | Control | Look for | Missing/weak ⇒ |
 |---|---|---|
-| Clickjacking | `X-Frame-Options` DENY/SAMEORIGIN or CSP `frame-ancestors` | CWE-1021 |
-| MIME sniffing | `X-Content-Type-Options: nosniff` | spoofing/adjacent |
-| HSTS | `Strict-Transport-Security` with sane `max-age` on the HTTPS service | CWE-319 first hop |
-| CSP | `Content-Security-Policy`; weak if `script-src 'unsafe-inline'`/`unsafe-eval` | XSS mitigation gap |
+| Clickjacking | `X-Frame-Options` DENY/SAMEORIGIN or CSP `frame-ancestors` | CWE-1021 · WSTG-CLNT-09 |
+| MIME sniffing | `X-Content-Type-Options: nosniff` | spoofing/adjacent · WSTG-CONF-02 |
+| HSTS | `Strict-Transport-Security` with sane `max-age` on the HTTPS service | CWE-319 first hop · WSTG-CONF-07 |
+| CSP | `Content-Security-Policy`; weak if `script-src 'unsafe-inline'`/`unsafe-eval` | XSS mitigation gap · WSTG v4.2 has no dedicated CSP test (no CONF-12 in v4.2); cite WSTG-CONF-02 |
 | Referrer / permissions | `Referrer-Policy`, `Permissions-Policy` | info leak (LOW) |
-| Cookie flags | every `setCookie`/`set_cookie`/`Set-Cookie`/session-cookie config: `Secure`, `HttpOnly`, `SameSite` | CWE-614 per missing flag on a sensitive cookie (session/auth cookies first) |
+| Cookie flags | every `setCookie`/`set_cookie`/`Set-Cookie`/session-cookie config: `Secure`, `HttpOnly`, `SameSite` | CWE-614 per missing flag on a sensitive cookie (session/auth cookies first) · WSTG-SESS-02 |
 
 Per-stack locations:
 - **Express**: `helmet()` or a manual `res.setHeader` middleware.
@@ -110,8 +119,12 @@ Missing-header findings are usually LOW (MEDIUM on a public API/UI host). If ano
 One block per finding, exactly this shape:
 
 ```
-#### SC-### [<severity>] <title>
-- **CWE:** CWE-### — <name> (from docs/security/conventions.md §2.1; any other CWE is allowed if it is the exact root cause)
+#### F-001 [<severity>] <title>
+- **CWE:** CWE-### — <name> (conventions §2.1; any other CWE is allowed if it is the exact root cause)
+- **Risk category:** A##:2021 (OWASP Top 10 2021, conventions §3)
+- **Control gap:** v5.0.0-<ch>.<sec>.<req> (OWASP ASVS, conventions §4.3)
+- **Test reference:** WSTG-<CAT>-<NN> (WSTG v4.2, conventions §5)
+- **CVSS:** filled downstream by the scoring skill (T5); this skill gives a severity band only
 - **Location:** `path/to/file:42` (git-tracked since YYYY-MM-DD, N commits)
 - **Evidence (redacted):** `NAME=<first2>…[len=N]` or `sha256:9f2a…` — REDACTED form only, never the value
 - **Impact:** <business risk, 1–3 sentences>
@@ -119,7 +132,9 @@ One block per finding, exactly this shape:
 - **Confidence:** confirmed | probable | needs-review
 ```
 
-- IDs `SC-001…` in severity order.
+- Root-cause CWEs outside conventions §2.1 are allowed when exact: **CWE-295** (disabled TLS certificate verification) and **CWE-732** (overly permissive file modes).
+
+- IDs `F-001…` in severity order (matches the report template).
 - The `(git-tracked since …)` clause is **mandatory** on every committed-secret finding and carries the rotation implication: the value is in history, so remediation starts with **rotate**, then move to env/secret store, then close the gap (`.gitignore` coverage, pre-commit secret scan).
 - For missing-control findings (headers, CORS absent), Evidence cites the `file:line` where the control belongs (bootstrap, `nginx.conf` server block, settings module) and what is present there.
 
