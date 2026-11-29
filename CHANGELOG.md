@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.61.0](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.60.2...opencode-telegram-bot-v1.61.0) (2026-11-29)
+
+
+### Features
+
+* /security command + run state machine (security-team-agent T7) ([#384](https://github.com/tobbieswork/opencode-telegram-bot/issues/384)) ([5edd331](https://github.com/tobbieswork/opencode-telegram-bot/commit/5edd33170e8fe117589e77d5bb55d9a503a1c8f7))
+
 ## [1.60.2](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.60.1...opencode-telegram-bot-v1.60.2) (2026-11-28)
 
 
