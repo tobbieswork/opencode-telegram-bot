@@ -11,18 +11,24 @@
  * owned by each skill (T3–T6), the brief only frames it as a run phase.
  */
 
+import { SPRINT_DESTRUCTIVE_BLACKLIST } from "./sprint.js";
+
 /** The serial first phase. */
 export const RECON = "recon";
 /** The four static disciplines — run in parallel after recon. */
 export const STATIC_DISCIPLINES = ["sast", "sca", "secrets-config", "authn-authz"] as const;
 export type StaticDiscipline = (typeof STATIC_DISCIPLINES)[number];
 /** Every discipline the /security command understands (plus the two serial tail phases). */
-export type Discipline = "recon" | StaticDiscipline | "dast" | "scoring" | "report";
+export type Discipline = "recon" | StaticDiscipline | "dast" | "dast-sprint" | "scoring" | "report";
 export const ALL_DISCIPLINES: Discipline[] = ["recon", ...STATIC_DISCIPLINES, "scoring", "report"];
 /** The optional dynamic discipline — runs after the static phase, gated by a confirmed RoE. */
 export const DAST = "dast" as const;
+/** The optional authenticated sprint discipline — runs after dast, before scoring. */
+export const DAST_SPRINT = "dast-sprint" as const;
 /** The full-run discipline set when a DAST target + RoE were provided. */
 export const ALL_DISCIPLINES_WITH_DAST: Discipline[] = ["recon", ...STATIC_DISCIPLINES, DAST, "scoring", "report"];
+/** The full-run discipline set when a DAST target + RoE AND a sprint config were provided. */
+export const ALL_DISCIPLINES_WITH_DAST_SPRINT: Discipline[] = ["recon", ...STATIC_DISCIPLINES, DAST, DAST_SPRINT, "scoring", "report"];
 
 /** Skill directory name per discipline (under the bot checkout's .opencode/skills). */
 export const SKILL_SLUG: Record<Discipline, string> = {
@@ -32,6 +38,7 @@ export const SKILL_SLUG: Record<Discipline, string> = {
   "secrets-config": "security-secrets-config",
   "authn-authz": "security-authn-authz",
   dast: "security-dast",
+  "dast-sprint": "security-dast-sprint",
   scoring: "security-scoring",
   report: "security-report",
 };
@@ -66,6 +73,21 @@ export interface BriefParams {
     methods: string[];
     limits: { rps: number; requestTimeoutSec: number; runCapMin: number; burstWindow: number; burst5xxStop: number };
   };
+  /** dast-sprint phase only: the validated live target + RoE + accounts + checklist + budget. */
+  sprint?: {
+    targetUrl: string;
+    roe: string;
+    allowlist: string[];
+    resolved: { host: string; addresses: { address: string; kind: string }[] }[];
+    loopbackOptIn: boolean;
+    privateOptIn: boolean;
+    methods: string[];
+    limits: { rps: number; requestTimeoutSec: number; runCapMin: number; burstWindow: number; burst5xxStop: number };
+    accounts: { id: string; label: string; tenant?: string }[];
+    checklist: string[];
+    writeWhitelist: string[];
+    budgetPerAccount: number;
+  };
 }
 
 /**
@@ -75,6 +97,7 @@ export interface BriefParams {
  */
 export function buildBrief(p: BriefParams): string {
   if (p.discipline === DAST) return buildDastBrief(p);
+  if (p.discipline === DAST_SPRINT) return buildSprintBrief(p);
   const lines: string[] = [
     `Security run phase: ${p.discipline}.`,
     ``,
@@ -159,6 +182,76 @@ export function buildDastBrief(p: BriefParams): string {
     lines.push(``, `INPUTS (the probe list + context, read-only):`);
     for (const f of p.inputs) lines.push(`- ${f}`);
     lines.push(`Derive your candidate endpoint/method list from these (plus the target's own routing, if the skill's workflow calls for enumeration within the allowlist).`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The dast-sprint brief — like the DAST brief it targets a LIVE endpoint, but
+ * it is AUTHENTICATED and sprint-scoped: it carries the validated RoE (with the
+ * effective write-whitelist), the name-level allowlist, the opt-ins, the
+ * effective limits, the test accounts (by id/label ONLY — the credentials live
+ * in the run dir's accounts.json), the sprint checklist, the per-account
+ * budget, and the destructive blacklist, and states the credential-hygiene and
+ * VPN-teardown rules that apply to the whole phase.
+ */
+export function buildSprintBrief(p: BriefParams): string {
+  const s = p.sprint;
+  const lines: string[] = [
+    `Security run phase: dast-sprint (authenticated, sprint-scoped dynamic analysis).`,
+    ``,
+    `Read and follow the skill at ${p.skillDir}/SKILL.md IN ORDER — it defines the complete workflow, the output format and its own hard rules for this phase. Do not skip steps. The T8 (security-dast) safety surface it inherits is the single source of truth for the scope gate, the rate limits and the method discipline.`,
+    ``,
+    `LIVE TARGET: ${s?.targetUrl ?? ""} — an HTTP(S) endpoint. This phase makes AUTHENTICATED network requests; it never touches the repository at ${p.target} except to read context from the INPUTS below.`,
+    `OUTPUT: write your complete phase output to ${p.runDir}/${disciplineOutputFile(p.discipline)} — the ONLY file you may create or modify.`,
+    ``,
+  ];
+  if (s) {
+    lines.push(
+      `RULES OF ENGAGEMENT (owner-provided verbatim — follow it; it can only tighten, never loosen, the T8/S3 limits):`,
+      `--- BEGIN RoE ---`,
+      s.roe,
+      `--- END RoE ---`,
+      ``,
+      `SCOPE GATE (enforce on EVERY request, including after redirects — re-resolve and re-check every time):`,
+      `- Allowed hosts (name-level allowlist): ${s.allowlist.join(", ") || "(the target host only)"}`,
+      `- Opt-ins granted: loopback=${s.loopbackOptIn ? "yes" : "no"} · private=${s.privateOptIn ? "yes" : "no"} — resolved addresses in loopback/private space without the matching opt-in, and every hard-deny range (169.254/16, 0/8, 100.64/10, multicast/reserved, IPv6 link-local), are NEVER probed.`,
+      `- Redirects: re-check the Location host against the allowlist AND re-classify the resolved address before following; refuse and record any out-of-scope redirect.`,
+      ``,
+      `LIVE LIMITS (S3 defaults, RoE-tightened):`,
+      `- Rate: ≤${s.limits.rps} requests/second — never burst above it.`,
+      `- Per-request timeout: ${s.limits.requestTimeoutSec} s.`,
+      `- Run cap: stop cleanly at ${s.limits.runCapMin} minutes of probing and finalize the output.`,
+      `- Auto-stop: if the last ${s.limits.burstWindow} responses are all 5xx (target unstable) → stop probing, record the failure evidence, finalize.`,
+      `- Methods: ${s.methods.join(", ")} only.`,
+      ``,
+      `TEST ACCOUNTS (referenced by id/label ONLY — NEVER by credential. The credentials live in ${p.runDir}/accounts.json, mode 0600 — read them from that file at run start and log out / discard every session token at run end):`,
+      ...s.accounts.map((a) => `- ${a.id} — ${a.label}${a.tenant ? ` (tenant: ${a.tenant})` : ""}`),
+      `- Per-account request budget: ${s.budgetPerAccount} — when an account hits its cap, stop that account's remaining probes and log one UNTESTED-ROE-BOUND record per skipped probe; other accounts continue.`,
+      ``,
+      `SPRINT CHECKLIST (the features under test + entry points):`,
+      ...s.checklist.map((c) => `- ${c}`),
+      ``,
+      `WRITE WHITELIST (EXACT operations only; the destructive blacklist already refused the entries named at run start):`,
+      ...(s.writeWhitelist.length ? s.writeWhitelist.map((w) => `- ${w}`) : [`_(none — P5 state-mutation probes are REFUSED by default)_`]),
+      `- Destructive blacklist (name-level — ALWAYS wins over the whitelist): ${[...SPRINT_DESTRUCTIVE_BLACKLIST].join(", ")} and their verb variants. A whitelisted destructive name is REFUSED and logged — never send it.`,
+      ``,
+      `Resolved at confirmation (re-verify live; DNS may have changed): ` +
+        (s.resolved.length ? s.resolved.map((r) => `${r.host} → ${r.addresses.map((a) => a.address).join(", ")}`).join("; ") : "(none)"),
+    );
+  }
+  lines.push(
+    ``,
+    `HARD RULES (this run):`,
+    `1. READ-ONLY PROBE: never mutate the target except through an operation that passes BOTH the write-whitelist AND the destructive-blacklist gates (P5). No writes, no uploads, no account creation, no destructive operations — whatever the RoE says, the method set + whitelist + blacklist are the ceiling.`,
+    `2. CREDENTIAL HYGIENE (redaction-class-1): test-account credentials and captured session tokens are redaction-class-1 — the same treatment as secrets. Never in findings, never in evidence, never in progress lines. Accounts are referenced by id/label ONLY. Log every session out (or discard the tokens) at run end; a VPN used for the run is torn down at run end.`,
+    `3. DATA MINIMIZATION: evidence carries identifiers + the first 20 rows/fields of any dataset response; full payloads are dropped, always.`,
+    `4. BUDGET: stay within the per-account budget and the S3 rate limits; do not invent endpoints beyond the allowlist or the checklist. Keep the output focused on findings with evidence.`,
+  );
+  if (p.inputs?.length) {
+    lines.push(``, `INPUTS (read-only context — threat model + static findings + prior dast findings):`);
+    for (const f of p.inputs) lines.push(`- ${f}`);
+    lines.push(`Derive your candidate endpoint/operation list from the SPRINT CHECKLIST above (plus these inputs for context).`);
   }
   return lines.join("\n");
 }

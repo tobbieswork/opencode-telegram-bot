@@ -98,6 +98,7 @@ import {
 import { cmdReboot, handleRebootCallback, cmdStatus, cmdContext, cmdUsage } from "./commands/admin.js";
 import { cmdCmd, handleCmdRun, handleCmdCancel, shCallback, shCancelCallback } from "./commands/cmd.js";
 import { securityCmd, handleSecurityConfirm, handleSecurityCancel, handleRoeConfirm, handleRoeSkip, secCb, secCancelCb } from "./commands/security.js";
+import { sprintCmd, handleSprintConfirm, handleSprintCancel, sprintCb, sprintCancelCb } from "./commands/sprint.js";
 import { SecurityRunManager, secRoeCb, secRoeCancelCb } from "./security/run.js";
 import type { Discipline } from "./security/briefs.js";
 import { cmdSchedule, handleScheduleCallback, schCb } from "./commands/schedule.js";
@@ -961,6 +962,16 @@ export class Bot {
   }
   public handleRoeSkip(cb: CallbackQuery, conv: ConvKey, runId: string, answer: (t?: string) => void, messageId?: number): Promise<void> {
     return handleRoeSkip(this, cb, conv, answer, runId, messageId);
+  }
+
+  /** T3 (dast-sprint): confirm -> start the sprint run. */
+  public handleSprintConfirm(cb: CallbackQuery, conv: ConvKey, token: string, answer: (t?: string) => void, messageId?: number): Promise<void> {
+    return handleSprintConfirm(this, cb, conv, answer, token, messageId);
+  }
+
+  /** T3 (dast-sprint): cancel the confirm card. */
+  public handleSprintCancel(cb: CallbackQuery, conv: ConvKey, answer: (t?: string) => void, messageId?: number): Promise<void> {
+    return handleSprintCancel(this, cb, conv, answer, messageId);
   }
 
   // ── Uptime monitor + reboot ─────────────────────────────────────────────────
@@ -2289,6 +2300,8 @@ export class Bot {
         return cmdCmd(this, conv, arg, uid);
       case "/security":
         return securityCmd(this, conv, arg, uid ?? 0);
+      case "/sprint":
+        return sprintCmd(this, conv, arg, uid ?? 0);
       case "/status":
         return cmdStatus(this, conv, state);
       case "/health":
@@ -4076,6 +4089,8 @@ export function registerBotCallbacks(): void {
   registerCallback(secCancelCb, (ctx, cb) => ctx.bot.handleSecurityCancel(cb, ctx.conv, ctx.answer, ctx.messageId), "commands/security.ts (security run cancel)");
   registerCallback(secRoeCb, (ctx, cb, a) => ctx.bot.handleRoeConfirm(cb, ctx.conv, a.runId, ctx.answer, ctx.messageId), "security/run.ts (DAST RoE confirm)");
   registerCallback(secRoeCancelCb, (ctx, cb, a) => ctx.bot.handleRoeSkip(cb, ctx.conv, a.runId, ctx.answer, ctx.messageId), "security/run.ts (DAST RoE skip)");
+  registerCallback(sprintCb, (ctx, cb, a) => ctx.bot.handleSprintConfirm(cb, ctx.conv, a.token, ctx.answer, ctx.messageId), "commands/sprint.ts (sprint confirm)");
+  registerCallback(sprintCancelCb, (ctx, cb) => ctx.bot.handleSprintCancel(cb, ctx.conv, ctx.answer, ctx.messageId), "commands/sprint.ts (sprint cancel)");
   // T4 group 2 — confirm / kill / prune prefixes.
   registerCallback(rotCb, (ctx, cb) => ctx.bot.handleRotationCallback(cb, ctx.conv, ctx.answer, ctx.messageId), "bot.ts (manager rotation)");
   registerCallback(permCb, (ctx, cb) => ctx.bot.handlePermissionCallback(cb, ctx.conv, ctx.answer, ctx.messageId), "bot.ts (permission prompts)");
