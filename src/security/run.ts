@@ -37,12 +37,13 @@ import { runGit } from "../worktree.js";
 import { defineCallback } from "../callbacks.js";
 import { chatOf, type ConvKey } from "../conv.js";
 import type { Lang, WorkerStatus } from "../state.js";
-import { ALL_DISCIPLINES, ALL_DISCIPLINES_WITH_DAST, DAST, STATIC_DISCIPLINES, SKILL_SLUG, buildBrief, disciplineOutputFile, type Discipline } from "./briefs.js";
+import { ALL_DISCIPLINES, ALL_DISCIPLINES_WITH_DAST, ALL_DISCIPLINES_WITH_DAST_SPRINT, DAST, DAST_SPRINT, STATIC_DISCIPLINES, SKILL_SLUG, buildBrief, disciplineOutputFile, type Discipline } from "./briefs.js";
 import { DAST_DEFAULTS, DAST_ROE_CONFIRM_TTL_MS, effectiveLimits, type DastLimits, type DastRunConfig } from "./dast.js";
+import { type SprintAccount, type SprintRunConfig } from "./sprint.js";
 import { purgeSecurityData, securityReportsDir, securityRunsDir } from "./retention.js";
 
 /** A run's current phase — also the single-discipline phase of a single run. */
-export type SecurityPhase = "recon" | "static" | "dast" | "scoring" | "report" | "delivered" | "failed";
+export type SecurityPhase = "recon" | "static" | "dast" | "dast-sprint" | "scoring" | "report" | "delivered" | "failed";
 
 export interface DiscState {
   status: "pending" | "queued" | "running" | "done" | "failed" | "skipped";
@@ -100,12 +101,23 @@ export interface SecurityRun {
    * is skipped with one progress line (zero behavioral change otherwise).
    */
   dast?: DastRunConfig;
+  /**
+   * DAST sprint (T3) only: the validated live target + RoE + test accounts +
+   * sprint checklist + per-account budget, present when a dast-sprint phase
+   * runs. Test-account CREDENTIALS live only in <run-dir>/accounts.json
+   * (mode 0600) — never on run.json.
+   */
+  sprint?: SprintRunConfig;
 }
 
 /** Full run dispatches: recon + 4 static + scoring + report. */
 export const MAX_FULL_DISPATCHES = 7;
 /** Full run dispatches WITH a DAST target + RoE: +1. */
 export const MAX_FULL_DISPATCHES_WITH_DAST = 8;
+/** Full run with DAST + dast-sprint: recon + 4 statics + dast + dast-sprint + scoring + report. */
+export const MAX_FULL_DISPATCHES_WITH_DAST_SPRINT = 9;
+/** Standalone /sprint run: dast-sprint + scoring + report. */
+export const MAX_SPRINT_DISPATCHES = 3;
 
 // ── T8: the second-step RoE confirm card buttons ───────────────────────────
 /** "secr:<runId>" — the owner confirms the RoE from the run's waiting card. */
@@ -181,6 +193,10 @@ export interface StartRunParams {
   extraInputs?: string[];
   /** DAST (T8): validated target + RoE + limits (full runs; required for single dast). */
   dast?: DastRunConfig;
+  /** DAST sprint (T3): validated sprint config (target URL, RoE, account refs, checklist, budget). */
+  sprint?: SprintRunConfig;
+  /** DAST sprint (T3): the full test accounts (with credentials) — written to <run-dir>/accounts.json, never persisted on run.json. */
+  sprintCredentials?: SprintAccount[];
   lang: Lang;
 }
 
@@ -191,6 +207,7 @@ function phaseForDiscipline(d: Discipline): SecurityPhase {
   if (d === "recon") return "recon";
   if (d === "sast" || d === "sca" || d === "secrets-config" || d === "authn-authz") return "static";
   if (d === DAST) return "dast";
+  if (d === DAST_SPRINT) return "dast-sprint";
   return d; // "scoring" | "report"
 }
 
@@ -205,8 +222,9 @@ function fmtMs(ms: number): string {
 
 function phasesLabel(run: SecurityRun): string {
   if (run.mode === "single") return run.discipline ?? "";
+  if (run.sprint) return "dast-sprint → scoring → report";
   return run.dast
-    ? "recon → 4 static → dast → scoring → report"
+    ? "recon → 4 static → dast → dast-sprint → scoring → report"
     : "recon → 4 static → scoring → report";
 }
 
@@ -298,12 +316,32 @@ export class SecurityRunManager {
       ``,
     ];
     if (run.dast) lines.push(...this.dastMetaLines(run), ``);
+    if (run.sprint) lines.push(...this.sprintMetaLines(run), ``);
     lines.push(`## Discipline status`, statuses, ``, ``, "## Discipline output files");
     for (const [k] of Object.entries(run.disciplines)) {
       lines.push(`- ${k}: ${this.outputFile(run.runId, k as Discipline)}`);
     }
     lines.push(``);
     writeFileSync(join(dir, "run-metadata.md"), lines.join("\n"));
+  }
+
+  /** The run-metadata dast-sprint block (T3): a summary — accounts by id/label, never credentials. */
+  private sprintMetaLines(run: SecurityRun): string[] {
+    const sp = run.sprint!;
+    const limits = effectiveLimits(sp.rps);
+    const accounts = sp.accounts.map((a) => `${a.id} (${a.label})`).join(", ") || "(none)";
+    return [
+      `## DAST sprint (T3)`,
+      `- target: ${sp.targetUrl}`,
+      `- allowlist: ${sp.allowlist.join(", ") || "(none)"}`,
+      `- methods: ${sp.methods.join(", ")}`,
+      `- limits: ≤${limits.rps} rps · ${limits.requestTimeoutSec} s/request · ${limits.runCapMin} min cap · auto-stop on ${limits.burstWindow} consecutive 5xx`,
+      `- test accounts: ${accounts}`,
+      `- per-account budget: ${sp.budgetPerAccount}`,
+      `- checklist: ${sp.checklist.length} item(s)`,
+      `- write whitelist: ${sp.writeWhitelist.join(", ") || "(none)"}`,
+      `- refused writes (destructive): ${sp.refusedWrites.join(", ") || "(none)"}`,
+    ];
   }
 
   /** The run-metadata DAST block (T0.3): a summary, never the verbatim RoE. */
@@ -347,7 +385,20 @@ export class SecurityRunManager {
 
   // ── start ─────────────────────────────────────────────────────────────────
   async startRun(p: StartRunParams): Promise<StartRunResult> {
-    const single = !!p.discipline;
+    const hasSprint = !!p.sprint;
+    const hasDast = !!p.dast;
+    const single = !hasSprint && !!p.discipline;
+    // A sprint-only run (/sprint, or a sprint with no dast phase) has just its
+    // own tail; a full run gains dast-sprint only when a sprint config is set.
+    const sprintOnly = hasSprint && !hasDast;
+    const which: Discipline[] =
+      sprintOnly
+        ? [DAST_SPRINT, "scoring", "report"]
+        : single
+          ? [p.discipline!]
+          : hasDast
+            ? (hasSprint ? ALL_DISCIPLINES_WITH_DAST_SPRINT : ALL_DISCIPLINES_WITH_DAST)
+            : ALL_DISCIPLINES;
     const run: SecurityRun = {
       runId: makeRunId(),
       target: p.target,
@@ -356,22 +407,29 @@ export class SecurityRunManager {
       conv: p.conv,
       mode: single ? "single" : "full",
       discipline: p.discipline,
-      // single: the phase of the one discipline; full: recon first.
-      phase: single ? phaseForDiscipline(p.discipline!) : "recon",
+      // sprint: dast-sprint first; single: the one discipline's phase; full: recon.
+      phase: sprintOnly ? "dast-sprint" : single ? phaseForDiscipline(p.discipline!) : "recon",
       maxMinutes: this.d.maxMinutes,
       startedAt: Date.now(),
       updatedAt: 0,
-      budget: single ? MAX_SINGLE_DISPATCHES : p.dast ? MAX_FULL_DISPATCHES_WITH_DAST : MAX_FULL_DISPATCHES,
+      // One dispatch per discipline in the run — the list IS the budget.
+      budget: which.length,
       dispatches: 0,
       disciplines: {},
       lang: p.lang,
       extraInputs: p.extraInputs,
       dast: p.dast,
+      sprint: p.sprint,
     };
-    const which: Discipline[] = single ? [p.discipline!] : p.dast ? ALL_DISCIPLINES_WITH_DAST : ALL_DISCIPLINES;
     for (const w of which) run.disciplines[w] = { status: "pending" };
     try {
       this.save(run);
+      // DAST sprint (T3): the test accounts (credentials) live ONLY in the run
+      // dir at 0600 — written now, while they are in hand; never on run.json.
+      if (p.sprintCredentials?.length) {
+        const accountsFile = join(this.runDir(run.runId), "accounts.json");
+        writeFileSync(accountsFile, JSON.stringify(p.sprintCredentials, null, 2), { mode: 0o600 });
+      }
     } catch (e) {
       return { ok: false, error: `could not initialize the run: ${(e as Error).message}` };
     }
@@ -379,7 +437,7 @@ export class SecurityRunManager {
     await this.d.send(run.conv, this.startLine(run)).catch(() => {});
     // No DAST target + RoE: skip the phase cleanly with one progress line —
     // the rest of the run is byte-identical to a T7 static-only run.
-    if (!single && !p.dast) await this.d.send(run.conv, this.dastSkipLine(run, "no target URL + RoE provided")).catch(() => {});
+    if (!sprintOnly && !single && !hasDast) await this.d.send(run.conv, this.dastSkipLine(run, "no target URL + RoE provided")).catch(() => {});
     // Single dast starts AT the dast phase: post the RoE confirm card now.
     await this.enterDastWait(run);
     await this.pump(run);
@@ -407,6 +465,11 @@ export class SecurityRunManager {
       if (run.dast.skippedReason) return [];
       if (!run.dast.roeConfirmed) return [];
       return eligible(DAST) ? [DAST] : [];
+    }
+    if (run.phase === "dast-sprint") {
+      // Always dispatch — spawnDiscipline skips the phase (one progress line,
+      // not a failure) when there is no sprint config, else spawns the worker.
+      return eligible(DAST_SPRINT) ? [DAST_SPRINT] : [];
     }
     if (run.phase === "scoring" && eligible("scoring")) return ["scoring"];
     if (run.phase === "report" && eligible("report")) return ["report"];
@@ -459,9 +522,11 @@ export class SecurityRunManager {
     }
     if (disc === "scoring") {
       const dastFile = this.outputFile(run.runId, DAST);
+      const sprintFile = this.outputFile(run.runId, DAST_SPRINT);
       const inputs = [
         ...STATIC_DISCIPLINES.map((d) => this.outputFile(run.runId, d)).filter((p) => existsSync(p)),
         ...(run.dast && existsSync(dastFile) ? [dastFile] : []),
+        ...(run.sprint && existsSync(sprintFile) ? [sprintFile] : []),
         ...extra,
       ];
       return inputs.length ? inputs : undefined;
@@ -477,6 +542,20 @@ export class SecurityRunManager {
   }
 
   private async spawnDiscipline(run: SecurityRun, disc: Discipline): Promise<void> {
+    // dast-sprint (T3): no sprint config, or one without accounts + checklist
+    // → skip the phase with one progress line (NOT a failure); the run
+    // continues to scoring.
+    if (disc === DAST_SPRINT && (!run.sprint || run.sprint.accounts.length === 0 || run.sprint.checklist.length === 0)) {
+      const st = run.disciplines[disc];
+      if (st && (st.status === "pending" || st.status === "queued")) {
+        st.status = "skipped";
+        st.finishedAt = Date.now();
+        st.error = "no test accounts / sprint checklist provided";
+      }
+      await this.d.send(run.conv, this.sprintSkipLine(run)).catch(() => {});
+      await this.settle(run);
+      return;
+    }
     const state = run.disciplines[disc];
     const name = `${disc}-${run.runId.slice(-4)}`;
     const brief = buildBrief({
@@ -487,6 +566,9 @@ export class SecurityRunManager {
       inputs: this.inputFilesFor(run, disc),
       ...(disc === DAST && run.dast
         ? { dast: { ...run.dast, limits: effectiveLimits(run.dast.rps) } }
+        : {}),
+      ...(disc === DAST_SPRINT && run.sprint
+        ? { sprint: { ...run.sprint, limits: effectiveLimits(run.sprint.rps) } }
         : {}),
     });
     try {
@@ -661,17 +743,26 @@ export class SecurityRunManager {
             run.phase = "dast";
           } else if (run.dast) {
             D[DAST] = { status: "skipped", finishedAt: Date.now(), error: run.dast.skippedReason };
-            run.phase = "scoring";
+            run.phase = D[DAST_SPRINT] ? "dast-sprint" : "scoring";
           } else {
             run.phase = "scoring"; // no DAST requested — the static-only path
           }
         }
         break;
       }
-      case "dast":
-        if (D[DAST]?.status === "done") run.phase = "scoring";
+      case "dast": {
+        // dast-sprint (T3) sits between dast and scoring when it is in the run.
+        const afterDast: SecurityPhase = D[DAST_SPRINT] ? "dast-sprint" : "scoring";
+        if (D[DAST]?.status === "done") run.phase = afterDast;
         else if (D[DAST]?.status === "failed") {
           // DAST failure never fails the run: the statics + scoring still stand.
+          run.phase = afterDast;
+        }
+        break;
+      }
+      case "dast-sprint":
+        // Optional phase: done, skipped, or failed all continue to scoring.
+        if (D[DAST_SPRINT]?.status === "done" || D[DAST_SPRINT]?.status === "skipped" || D[DAST_SPRINT]?.status === "failed") {
           run.phase = "scoring";
         }
         break;
@@ -785,7 +876,7 @@ export class SecurityRunManager {
       await this.d.send(run.conv, this.runFailedLine(run)).catch(() => {});
       return;
     }
-    if (run.phase === "dast") run.phase = "scoring";
+    if (run.phase === "dast") run.phase = run.disciplines[DAST_SPRINT] ? "dast-sprint" : "scoring";
     this.save(run);
     await this.d.send(run.conv, this.dastSkipLine(run, reason)).catch(() => {});
     await this.pump(run);
@@ -892,6 +983,14 @@ export class SecurityRunManager {
       run.lang,
       `↻ dast bị bỏ qua: ${r} — tiếp tục sang scoring với kết quả tĩnh.`,
       `↻ dast skipped: ${r} — continuing to scoring with the static results.`,
+    );
+  }
+
+  private sprintSkipLine(run: SecurityRun): string {
+    return tr(
+      run.lang,
+      `↻ dast-sprint bị bỏ qua: không có tài khoản test + sprint checklist — tiếp tục sang scoring.`,
+      `↻ dast-sprint skipped: no test accounts + sprint checklist provided — continuing to scoring.`,
     );
   }
 

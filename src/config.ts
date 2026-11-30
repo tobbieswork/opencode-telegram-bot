@@ -79,6 +79,8 @@ export interface Config {
   dastDeny: string[];
   /** DAST (T8) default rate (rps) when the RoE states none. Capped at the S3 ceiling (5). */
   dastDefaultRps: number;
+  /** DAST sprint (T3): default per-account request budget when the owner states none (clamped 1..500). */
+  sprintBudgetDefault: number;
   /** Git worktree isolation for writing workers: "auto" (when another writer shares the repo), "always", "off". */
   worktreeMode: "auto" | "always" | "off";
   /** Port of the Manager's local MCP bridge (0 = pick a free one). */
@@ -325,6 +327,7 @@ export function loadConfig(root: string): Config {
       ? process.env.OPENCODE_TG_DAST_DENY.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)
       : [],
     dastDefaultRps: Math.min(5, parseIntSetting("OPENCODE_TG_DAST_DEFAULT_RPS", 5, 1)),
+    sprintBudgetDefault: Math.min(500, Math.max(1, parseIntSetting("OPENCODE_TG_SPRINT_BUDGET_DEFAULT", 200, 1))),
     worktreeMode: parseWorktreeMode(process.env.OPENCODE_TG_WORKTREE),
     bridgePort: parseIntSetting("OPENCODE_TG_BRIDGE_PORT", 0, 0),
     autoClose: process.env.OPENCODE_TG_AUTO_CLOSE !== "0",
