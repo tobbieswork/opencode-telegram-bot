@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.63.0](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.3...opencode-telegram-bot-v1.63.0) (2026-11-30)
+
+
+### Features
+
+* add dast-sprint phase (authenticated IDOR/BOLA) + /sprint command ([#396](https://github.com/tobbieswork/opencode-telegram-bot/issues/396)) ([e10f088](https://github.com/tobbieswork/opencode-telegram-bot/commit/e10f088961bc5be9753c3522b61ad69c90104096))
+
 ## [1.62.3](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.2...opencode-telegram-bot-v1.62.3) (2026-11-29)
 
 
