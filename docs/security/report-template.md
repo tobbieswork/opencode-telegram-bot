@@ -125,7 +125,7 @@ threats / controls / gaps.*
 
 *What goes here: one block per finding, in the exact field order below, with a
 `confidence` on every finding (spec T4.5) and evidence on every finding (spec T4.2).
-No finding without evidence. Secrets redacted (S4).*
+No finding without evidence. Secrets redacted (S4). Every finding carries acceptance criteria — a finding without a re-test path cannot be verified closed.*
 
 > **CVSS v4.0 vector template** — all 11 base metrics are mandatory (conventions §1.2):
 > `CVSS:4.0/AV:<N|A|L|P>/AC:<L|H>/AT:<N|P>/PR:<N|L|H>/UI:<N|P|A>/VC:<H|L|N>/VI:<H|L|N>/VA:<H|L|N>/SC:<H|L|N>/SI:<H|L|N>/SA:<H|L|N>`
@@ -147,6 +147,9 @@ No finding without evidence. Secrets redacted (S4).*
 - **Remediation:**
   1. <concrete, prioritized step>
   2. <next step>
+- **Acceptance criteria:** _(how QA verifies the fix is closed — 2–4 testable re-test steps, each tied to the WSTG test code(s) in the header; must be runnable without production data)_
+  1. <re-test step> → <expected result>
+  2. <re-test step> → <expected result>
 - **References:** <advisory IDs / links>
 
 <!-- Repeat the F-### block for every finding in §5, highest severity first. -->
@@ -231,6 +234,10 @@ Keep the body (1–8) self-contained; put the bulk here.*
   1. Move the secret to an environment variable; **rotate it immediately** (invalidates all sessions).
   2. Never commit it; add a pre-commit secret scan (gitleaks / detect-secrets).
   3. Prefer a server-issued session ID bound to the browser (issue the cookie only in the OAuth callback request).
+- **Acceptance criteria:**
+  1. Forge an `authSessionID` cookie signed with the OLD secret → request rejected (401); signed with the rotated secret → accepted. (WSTG-SESS-01)
+  2. Legitimate login still issues a working cookie; refresh flow survives a rotation wave (re-login).
+  3. `git log -p -- src/main.ts` post-fix: no secret literal; a pre-commit scan (gitleaks) blocks a re-commit.
 - **References:** CWE-798; OWASP A07:2021; OWASP ASVS v5.0.0-13.3.1; OWASP WSTG WSTG-SESS-01.
 
 ### F-002 [CRITICAL] REST auth guard bypassed via URL substring match
@@ -252,6 +259,10 @@ Keep the body (1–8) self-contained; put the bulk here.*
 - **Remediation:**
   1. Match on `req.path` (path only, no query) with exact or anchored-prefix rules, or a route allow-list.
   2. Never substring-match `originalUrl`.
+- **Acceptance criteria:**
+  1. Unauthenticated `GET /files/123/status?x=auth/login` → 401 (was 200 before the fix). (WSTG-ATHZ-02)
+  2. Authenticated request to the same endpoint → 200 (no regression).
+  3. All public endpoints (login, callback, health) still reachable unauthenticated.
 - **References:** CWE-862; OWASP A01:2021; OWASP ASVS v5.0.0-8.2.1; OWASP WSTG WSTG-ATHZ-02.
 
 ### F-004 [CRITICAL] Vulnerable dependencies: 8 critical / 49 high advisories (SCA)
@@ -272,6 +283,10 @@ Keep the body (1–8) self-contained; put the bulk here.*
 - **Remediation:**
   1. Upgrade: `piscina >=4.9.4`, `@fastify/middie >=9.3.2` (via `@nestjs/platform-fastify`), `axios >=1.20`.
   2. Add a CI `npm audit --audit-level=high` gate; regenerate a complete lockfile.
+- **Acceptance criteria:**
+  1. `npm audit --audit-level=high` on the committed lockfile → 0 critical/high for the listed GHSA IDs. (WSTG-CONF-03)
+  2. The lockfile used by the Docker build is the committed one (single source of truth; no lockfile drift).
+  3. App boots and the smoke suite passes on the upgraded versions.
 - **References:** GHSA IDs above; OWASP A06:2021; OWASP ASVS v5.0.0-15.1.1.
 
 ---
