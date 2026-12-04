@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.63.1](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.63.0...opencode-telegram-bot-v1.63.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* detect /etc/resolv.conf bypassing systemd-resolved in DNS heal ([2c44b26](https://github.com/tobbieswork/opencode-telegram-bot/commit/2c44b26bfe2f89776f79fccd7ed6ef9e0b094a3c))
+* DNS resilience — bypass detection, fallback resolver, recovery notice ([ad83155](https://github.com/tobbieswork/opencode-telegram-bot/commit/ad83155b24552a7cdbf0dd06ed881ce9567fd254))
+* in-process DNS fallback resolver (self-heal without sudo) ([e710f89](https://github.com/tobbieswork/opencode-telegram-bot/commit/e710f8941725d227c90b6a7b85e311e4061a584f))
+* send one recovery notice per DNS incident ([6e5bd62](https://github.com/tobbieswork/opencode-telegram-bot/commit/6e5bd621d30216337116a2f2f66451671302fae9))
+* surface DNS resilience state in /health ([303214d](https://github.com/tobbieswork/opencode-telegram-bot/commit/303214d98df3ee6be750afada64d188f742d8be1))
+
 ## [1.63.0](https://github.com/tobbieswork/opencode-telegram-bot/compare/opencode-telegram-bot-v1.62.3...opencode-telegram-bot-v1.63.0) (2026-11-30)
 
 
