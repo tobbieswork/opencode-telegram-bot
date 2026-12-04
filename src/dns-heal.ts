@@ -53,6 +53,12 @@ export interface HealState {
   fallbackActive: boolean;
   /** When the fallback resolver was enabled (ms epoch); 0 = never. */
   fallbackSince: number;
+  /**
+   * When the current unbroken failure streak started (ms epoch); 0 = no streak.
+   * Set on the first failure, cleared on the first success — this is what makes
+   * the post-incident notice fire at most once per incident.
+   */
+  streakStartedAt: number;
 }
 
 export function freshHealState(): HealState {
@@ -63,18 +69,22 @@ export function freshHealState(): HealState {
     healInFlight: false,
     fallbackActive: false,
     fallbackSince: 0,
+    streakStartedAt: 0,
   };
 }
 
 /** One getUpdates attempt failed at the network level (undici `fetch failed`). */
 export function recordNetworkFailure(state: HealState, now: number): void {
-  void now; // kept in the signature so call sites are uniform across record* helpers
   state.consecutiveFailures++;
+  // Stamp the streak start on the FIRST failure only, so the whole incident's
+  // duration (and the one-shot recovery notice) is anchored to its beginning.
+  if (state.streakStartedAt === 0) state.streakStartedAt = now;
 }
 
 /** Any successful round-trip (HTTP response or clean poll) resets the streak. */
 export function recordSuccess(state: HealState): void {
   state.consecutiveFailures = 0;
+  state.streakStartedAt = 0;
 }
 
 /** Mark a heal as running: counts it, stamps the time, and sets the in-flight flag. */
@@ -193,4 +203,26 @@ export function shouldEnableFallback(state: HealState, now: number, cfg: DnsHeal
  */
 export function shouldDisableFallback(state: HealState, systemLookupOk: boolean): boolean {
   return state.fallbackActive && systemLookupOk;
+}
+
+
+/** A failure streak this long (ms) is worth a post-incident recovery notice. */
+export const DNS_RECOVERY_NOTICE_MS = 10 * 60_000;
+
+/**
+ * Summarize an ending failure streak for the post-incident notice. Non-null only
+ * when there IS a streak (`streakStartedAt > 0`), it lasted at least
+ * DNS_RECOVERY_NOTICE_MS, and it had real failures — so short blips send nothing
+ * and it can fire at most once per incident (the streak is cleared on success).
+ * Call it BEFORE recordSuccess, which zeroes the streak.
+ */
+export function recoverySummary(
+  state: HealState,
+  now: number,
+): { downMs: number; failures: number } | null {
+  if (state.streakStartedAt === 0) return null;
+  if (state.consecutiveFailures <= 0) return null;
+  const downMs = now - state.streakStartedAt;
+  if (downMs < DNS_RECOVERY_NOTICE_MS) return null;
+  return { downMs, failures: state.consecutiveFailures };
 }

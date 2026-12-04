@@ -122,6 +122,7 @@ async function main(): Promise<void> {
 
   await tg.poll((u) => bot.enqueue(u), {
     onDnsHeal: () => bot.notifyDnsHeal(),
+    onDnsRecovered: (rec) => bot.notifyDnsRecovered(rec),
   });
 }
 

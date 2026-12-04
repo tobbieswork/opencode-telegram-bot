@@ -1829,6 +1829,21 @@ export class Bot {
     void this.tg.sendMessage(conv, tr(lang, "🔧 Bot tự sửa DNS (VPN) — polling có thể gián đoạn vài giây.", "🔧 Bot self-healed DNS (VPN) — polling may be interrupted for a few seconds.")).catch(() => {});
   }
 
+  /**
+   * ONE notice per DNS incident, sent when polling recovers after a long outage
+   * (mirrors notifyDnsHeal's delivery: last active chat, falling back to the
+   * owner's private chat). Vietnamese, per the incident report. Best-effort: a
+   * failing send is swallowed (the network may still be settling).
+   */
+  notifyDnsRecovered(rec: { downMs: number; failures: number; cause: string; recovery: string }): void {
+    const conv = this.lastActiveConv ?? (this.cfg.allowedUserIds[0] ? String(this.cfg.allowedUserIds[0]) : undefined);
+    if (!conv) return;
+    log(`DNS recovery: notifying user in ${conv}`);
+    const minutes = Math.max(1, Math.round(rec.downMs / 60_000));
+    const text = `⚠️ Bot mất kết nối Telegram ~${minutes} phút (${rec.failures} lần lỗi) — đã hồi phục. Nguyên nhân: ${rec.cause}. Cách hồi phục: ${rec.recovery}.`;
+    void this.tg.sendMessage(conv, text).catch(() => {});
+  }
+
   // ── typing indicator ─────────────────────────────────────────────────────────
   /**
    * Keep "typing…" showing for as long as the turn runs. Telegram's indicator

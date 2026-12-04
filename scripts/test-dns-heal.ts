@@ -23,6 +23,8 @@ import {
   isDnsLookupError,
   shouldEnableFallback,
   shouldDisableFallback,
+  DNS_RECOVERY_NOTICE_MS,
+  recoverySummary,
 } from "../src/dns-heal.js";
 
 let failures = 0;
@@ -245,6 +247,41 @@ search lan
   check("fb-disable: active + system lookup ok -> true", (() => { const s = freshHealState(); s.fallbackActive = true; return shouldDisableFallback(s, true); })() === true);
   check("fb-disable: active but system lookup failing -> false", (() => { const s = freshHealState(); s.fallbackActive = true; return shouldDisableFallback(s, false); })() === false);
   check("fb-disable: not active -> false", (() => { const s = freshHealState(); return shouldDisableFallback(s, true); })() === false);
+}
+
+
+// ── F3: post-incident recovery notice — pure bookkeeping ────────────────────
+{
+  check("notice-const: DNS_RECOVERY_NOTICE_MS is 10 minutes", DNS_RECOVERY_NOTICE_MS === 10 * 60_000);
+
+  // streak bookkeeping: set on first failure, kept, cleared on success
+  const s = freshHealState();
+  check("streak: fresh state has no streak", s.streakStartedAt === 0);
+  recordNetworkFailure(s, T);
+  check("streak: stamped on the FIRST failure", s.streakStartedAt === T);
+  recordNetworkFailure(s, T + 100);
+  recordNetworkFailure(s, T + 200);
+  check("streak: NOT overwritten by later failures", s.streakStartedAt === T && s.consecutiveFailures === 3);
+  recordSuccess(s);
+  check("streak: cleared on success", s.streakStartedAt === 0 && s.consecutiveFailures === 0);
+  recordNetworkFailure(s, T + 500);
+  check("streak: a fresh streak re-stamps from the new first failure", s.streakStartedAt === T + 500);
+
+  // recoverySummary
+  check("summary: no streak -> null", recoverySummary(freshHealState(), T) === null);
+  const short = freshHealState();
+  recordNetworkFailure(short, T);
+  check("summary: short streak (< 10 min) -> null", recoverySummary(short, T + 9 * MIN) === null);
+  check("summary: just under the threshold -> null", recoverySummary(short, T + DNS_RECOVERY_NOTICE_MS - 1) === null);
+  const long = freshHealState();
+  recordNetworkFailure(long, T);
+  recordNetworkFailure(long, T + MIN);
+  const r = recoverySummary(long, T + 11 * MIN);
+  check("summary: >= threshold -> non-null with downMs + failures",
+    r !== null && r.downMs === 11 * MIN && r.failures === 2, JSON.stringify(r));
+  check("summary: exactly at the threshold -> non-null", recoverySummary(long, T + DNS_RECOVERY_NOTICE_MS) !== null);
+  recordSuccess(long);
+  check("summary: after a success the streak is gone -> null", recoverySummary(long, T + 60 * MIN) === null);
 }
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} CHECK(S) FAILED`);
