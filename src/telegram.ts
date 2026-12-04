@@ -1,7 +1,9 @@
 import { exec as execCb } from "node:child_process";
-import { createWriteStream, unlinkSync } from "node:fs";
+import { createWriteStream, readFileSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
+import dns from "node:dns";
+import { Agent } from "undici";
 import { log, warn, error } from "./logger.js";
 import { ConvKey, parseConv } from "./conv.js";
 import { redactSecrets } from "./redact.js";
@@ -17,6 +19,12 @@ import {
   startHeal,
   finishHeal,
   probeShowsStaleDns,
+  parseResolvConf,
+  bypassesResolved,
+  isDnsLookupError,
+  shouldEnableFallback,
+  shouldDisableFallback,
+  recoverySummary,
 } from "./dns-heal.js";
 
 export type Message = {
@@ -121,6 +129,12 @@ export interface PollOptions {
    * caller can inform the user. Best-effort: a rejection is logged, never thrown.
    */
   onDnsHeal?: (info: { failures: number; healNumber: number }) => void | Promise<void>;
+  /**
+   * Called AT MOST ONCE per DNS incident, when polling succeeds again after a
+   * long (>= DNS_RECOVERY_NOTICE_MS) failure streak, so the caller can tell the
+   * user it recovered and how. Best-effort: a rejection is logged, never thrown.
+   */
+  onDnsRecovered?: (rec: { downMs: number; failures: number; cause: string; recovery: string }) => void | Promise<void>;
 }
 
 /**
@@ -264,16 +278,105 @@ export class Telegram {
   private abort = new AbortController();
   private healState: HealState | null = null;
   private onDnsHeal?: PollOptions["onDnsHeal"];
+  private onDnsRecovered?: PollOptions["onDnsRecovered"];
+  /** True when the most recent heal actually restarted systemd-resolved. */
+  private lastHealRestarted = false;
   /** Epoch ms of the last successful getUpdates round-trip (0 = none yet). Read by /health. */
   private lastPollOkAt = 0;
+  /**
+   * What the most recent heal check concluded, for the post-incident notice:
+   * "bypass" (resolv.conf points past systemd-resolved), "stale" (a stale VPN
+   * DNS server was restarted), or null (no heal check yet / inconclusive).
+   */
+  private lastHealCause: "bypass" | "stale" | null = null;
+  /** Lazy singleton undici Agent that resolves via the configured public DNS (F2). */
+  private fallbackAgent: Agent | null = null;
+  /** True once the fallback resolver was active during the current failure streak (for the notice). */
+  private fallbackUsedInStreak = false;
 
   /** Snapshot of the DNS-heal counters + last good poll, for /health (read-only). */
-  dnsHealStatus(): { consecutiveFailures: number; healCount: number; lastPollOkAt?: number } {
+  dnsHealStatus(): { consecutiveFailures: number; healCount: number; fallbackActive: boolean; lastPollOkAt?: number } {
     return {
       consecutiveFailures: this.healState?.consecutiveFailures ?? 0,
       healCount: this.healState?.healCount ?? 0,
+      fallbackActive: this.healState?.fallbackActive ?? false,
       lastPollOkAt: this.lastPollOkAt || undefined,
     };
+  }
+
+  /**
+   * Lazily build (once) the undici Agent behind the F2 fallback resolver: it
+   * connects to Telegram through a custom `lookup` that queries the configured
+   * public DNS servers directly (dns.Resolver), bypassing a broken system
+   * resolver. Null when no fallback servers are configured (fallback disabled).
+   */
+  private getFallbackAgent(): Agent | null {
+    const servers = this.healCfg?.fallbackServers ?? [];
+    if (servers.length === 0) return null;
+    if (!this.fallbackAgent) {
+      // A dedicated resolver pointed at the public servers (the OS resolver is
+      // precisely what is broken). The 5s timeout bounds each query.
+      const resolver = new dns.Resolver({ timeout: 5000 });
+      resolver.setServers(servers);
+      const resolve4 = (h: string): Promise<string[]> =>
+        new Promise<string[]>((res, rej) => resolver.resolve4(h, (err, addrs) => (err ? rej(err) : res(addrs))));
+      const resolve6 = (h: string): Promise<string[]> =>
+        new Promise<string[]>((res, rej) => resolver.resolve6(h, (err, addrs) => (err ? rej(err) : res(addrs))));
+      const notFound = (hostname: string) => {
+        const e: any = new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+        e.code = "ENOTFOUND";
+        return e;
+      };
+      this.fallbackAgent = new Agent({
+        connect: {
+          // Resolve via the public servers instead of the (broken) OS resolver.
+          // `family`/`all` are honored the way net.lookup documents them; on any
+          // failure we hand the error back so undici reports it normally.
+          lookup: ((hostname: string, opts: any, cb: any) => {
+            if (opts?.all === true) {
+              Promise.allSettled([resolve4(hostname), resolve6(hostname)]).then(([a, b]) => {
+                const addrs: { address: string; family: number }[] = [];
+                if (a.status === "fulfilled") for (const ip of a.value) addrs.push({ address: ip, family: 4 });
+                if (b.status === "fulfilled") for (const ip of b.value) addrs.push({ address: ip, family: 6 });
+                if (addrs.length === 0) return cb(notFound(hostname));
+                cb(null, addrs);
+              });
+              return;
+            }
+            const want6 = opts?.family === 6;
+            const q = want6 ? resolve6(hostname) : resolve4(hostname);
+            q.then(
+              (addrs) => (addrs.length ? cb(null, addrs[0], want6 ? 6 : 4) : cb(notFound(hostname))),
+              (err) => cb(err),
+            );
+          }) as any,
+        },
+      });
+    }
+    return this.fallbackAgent;
+  }
+
+  /**
+   * The undici dispatcher to pass to fetch while the F2 fallback resolver is
+   * active; undefined otherwise, so the default path carries zero overhead.
+   */
+  private dnsDispatcher(): Agent | undefined {
+    return this.healState?.fallbackActive ? (this.getFallbackAgent() ?? undefined) : undefined;
+  }
+
+  /** Vietnamese cause label for the recovery notice, from the last heal check. */
+  private recoveryCause(): string {
+    if (this.lastHealCause === "bypass") return "resolv.conf không trỏ về systemd-resolved";
+    if (this.lastHealCause === "stale") return "DNS VPN cũ còn sót trong systemd-resolved";
+    return "không xác định";
+  }
+
+  /** Vietnamese recovery label for the notice: what actually got us back. */
+  private recoveryLabel(): string {
+    if (this.fallbackUsedInStreak)
+      return `fallback resolver (${this.healCfg?.fallbackServers.join(", ") ?? ""})`;
+    if (this.lastHealRestarted) return "đã restart systemd-resolved";
+    return "tự hồi phục";
   }
 
   /**
@@ -338,18 +441,27 @@ export class Telegram {
   private async apiOnce<T = unknown>(method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(this.url(method), {
+      // F2: while the fallback resolver is active, route this request through an
+      // undici dispatcher that resolves via the configured public DNS servers
+      // (see dnsDispatcher); otherwise the default path, at zero overhead.
+      const init: RequestInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body ?? {}),
         signal,
-      });
+      };
+      const dispatcher = this.dnsDispatcher();
+      if (dispatcher) (init as { dispatcher?: unknown }).dispatcher = dispatcher;
+      res = await fetch(this.url(method), init);
     } catch (e) {
       if (signal?.aborted || (e as Error)?.name === "AbortError") throw e;
       // Network-level failure (undici `fetch failed`, ECONNRESET, …) — as opposed to
       // a Telegram HTTP error response, which means the network itself is working.
       const ne: any = new Error(`Network error calling ${method}: ${(e as Error).message}`);
       ne.network = true;
+      // Preserve the original cause chain so isDnsLookupError can find a DNS
+      // failure code nested inside undici's `fetch failed` wrapper (F2).
+      ne.cause = e;
       throw ne;
     }
     const json: any = await res.json().catch(() => null);
@@ -432,9 +544,10 @@ export class Telegram {
     });
     let bytes = 0;
     try {
-      const res = await fetch(`https://api.telegram.org/file/bot${this.token}/${filePath}`, {
-        signal: ac.signal,
-      });
+      const dlInit: RequestInit = { signal: ac.signal };
+      const dlDispatcher = this.dnsDispatcher();
+      if (dlDispatcher) (dlInit as { dispatcher?: unknown }).dispatcher = dlDispatcher;
+      const res = await fetch(`https://api.telegram.org/file/bot${this.token}/${filePath}`, dlInit);
       if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`);
       for await (const chunk of res.body) {
         if (writeError) break; // break cancels the response stream
@@ -585,7 +698,10 @@ export class Telegram {
       form.append("caption_parse_mode", "HTML");
       form.append("disable_web_page_preview", "true");
     }
-    const res = await fetch(this.url("sendDocument"), { method: "POST", body: form });
+    const sdInit: RequestInit = { method: "POST", body: form };
+    const sdDispatcher = this.dnsDispatcher();
+    if (sdDispatcher) (sdInit as { dispatcher?: unknown }).dispatcher = sdDispatcher;
+    const res = await fetch(this.url("sendDocument"), sdInit);
     const json: any = await res.json().catch(() => null);
     if (!json?.ok) {
       const err: any = new Error(`Telegram sendDocument failed: ${json?.description ?? `HTTP ${res.status}`}`);
@@ -751,6 +867,7 @@ export class Telegram {
     if (this.healCfg) {
       this.healState = freshHealState();
       this.onDnsHeal = opts.onDnsHeal;
+      this.onDnsRecovered = opts.onDnsRecovered;
     }
     while (!this.stopped) {
       let updates: Update[] = [];
@@ -762,7 +879,39 @@ export class Telegram {
             allowed_updates: ["message", "callback_query", "stopped_message_generation", "message_reaction"],
           }, this.abort.signal)) ?? [];
         this.lastPollOkAt = Date.now();
+        // F3: read the recovery summary BEFORE recordSuccess (which zeroes the
+        // streak). At most one notice per incident: streakStartedAt is non-zero
+        // only during an unbroken failure streak.
+        const recovery = this.healState ? recoverySummary(this.healState, Date.now()) : null;
+        // F2: while the fallback resolver is active, cheaply check whether the
+        // system DNS has recovered; if so, hand lookups back to the OS resolver.
+        // The lookup is always caught, so it can never throw into the poll loop.
+        if (this.healState?.fallbackActive) {
+          // Cheap, bounded system-DNS check: race the OS lookup against a 3s
+          // budget so a hanging resolver can't stall the poll loop. (dns.lookup
+          // has no timeout option, so the budget is enforced here.) Never throws.
+          const sysOk = await Promise.race([
+            dns.promises.lookup("api.telegram.org").then(() => true).catch(() => false),
+            new Promise<false>((resolve) => setTimeout(() => resolve(false), 3000)),
+          ]);
+          if (sysOk && shouldDisableFallback(this.healState, true)) {
+            this.healState.fallbackActive = false;
+            log("DNS heal: system DNS recovered — fallback resolver off");
+          }
+        }
+        // F3: capture the notice (cause/recovery reflect the streak that just
+        // ended) BEFORE recordSuccess / the fallbackUsedInStreak reset below.
+        const recoveredRec = recovery
+          ? { downMs: recovery.downMs, failures: recovery.failures, cause: this.recoveryCause(), recovery: this.recoveryLabel() }
+          : null;
         if (this.healState) recordSuccess(this.healState);
+        this.fallbackUsedInStreak = false; // streak is over; the next one starts fresh
+        // F3: fire the single post-incident notice (best-effort).
+        if (recoveredRec && this.onDnsRecovered) {
+          void Promise.resolve(this.onDnsRecovered(recoveredRec)).catch((e) =>
+            warn("DNS recovery notice failed:", (e as Error)?.message ?? e),
+          );
+        }
       } catch (e) {
         if (this.stopped) break;
         const err = e as any;
@@ -773,7 +922,23 @@ export class Telegram {
         if (this.healCfg && this.healState) {
           const networkish = err?.network === true || /fetch failed/i.test(err?.message ?? "");
           if (networkish) {
+            // A new failure streak is beginning: clear the previous incident's
+            // cause/recovery so the notice reflects only THIS incident.
+            if (this.healState.streakStartedAt === 0) {
+              this.lastHealCause = null;
+              this.lastHealRestarted = false;
+            }
             recordNetworkFailure(this.healState, Date.now());
+            // F2: when the failures are DNS lookups and the fallback is eligible,
+            // switch to the in-process fallback resolver. Checked BEFORE runDnsHeal
+            // so the heal's in-flight flag (set synchronously by startHeal) cannot
+            // block it on this cycle.
+            if (isDnsLookupError(err) && shouldEnableFallback(this.healState, Date.now(), this.healCfg)) {
+              this.healState.fallbackActive = true;
+              this.healState.fallbackSince = Date.now();
+              this.fallbackUsedInStreak = true;
+              log(`DNS heal: fallback resolver active (servers: ${this.healCfg.fallbackServers.join(", ")})`);
+            }
             if (shouldHeal(this.healState, Date.now(), this.healCfg)) void this.runDnsHeal();
           } else {
             recordSuccess(this.healState);
@@ -827,6 +992,23 @@ export class Telegram {
     let restarted = false;
     log(`DNS heal: ${failures} fetch failures in a row (heal check #${st.healCount})`);
     try {
+      // F1: before touching resolved, check whether /etc/resolv.conf even
+      // points AT systemd-resolved. When Tailscale/OpenVPN overwrote it with
+      // their own nameservers, Node queries those directly, so restarting
+      // resolved changes nothing — report the real cause and skip the restart
+      // (mirrors the no-stale-DNS path below: log a reason, do not restart).
+      let resolvText: string | null = null;
+      try {
+        resolvText = readFileSync("/etc/resolv.conf", "utf8");
+      } catch {
+        resolvText = null; // unreadable -> treat as unknown, proceed as today
+      }
+      if (resolvText != null && bypassesResolved(resolvText)) {
+        this.lastHealCause = "bypass";
+        const { nameservers } = parseResolvConf(resolvText);
+        log(`DNS heal: /etc/resolv.conf bypasses systemd-resolved (nameservers: ${nameservers.join(", ")}) — restart would not help`);
+        return;
+      }
       // Read-only probe first: restart ONLY if the stale VPN DNS is really still
       // configured. Without that proof this is an ordinary outage (Telegram or
       // the internet is down) and restarting systemd-resolved would not help.
@@ -840,8 +1022,10 @@ export class Telegram {
         return;
       }
       log("DNS heal: stale VPN DNS still configured — restarting systemd-resolved");
+      this.lastHealCause = "stale";
       const res = await execCapture(DNS_HEAL_CMD);
       restarted = res.code === 0;
+      this.lastHealRestarted = restarted;
       log(`DNS heal: ${DNS_HEAL_CMD} → exit ${res.code}${res.code === 0 ? "" : ` (${(res.out.split("\n")[0] ?? "").slice(0, 200)})`}`);
     } catch (e) {
       log("DNS heal: command failed:", (e as Error)?.message ?? e);

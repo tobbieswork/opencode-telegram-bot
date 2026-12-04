@@ -118,7 +118,8 @@
     "test:dashboard": "tsx scripts/test-dashboard.ts"
   },
   "dependencies": {
-    "@opencode/client": "^2.3.2"
+    "@opencode/client": "^2.3.2",
+    "undici": "^7.30.3"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

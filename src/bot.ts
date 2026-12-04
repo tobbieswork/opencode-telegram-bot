@@ -77,6 +77,7 @@ import { log, warn, error } from "./logger.js";
 import { audit } from "./audit.js";
 import { advisorHealth } from "./advisor/advisor-client.js";
 import { buildProbes, dirSize, diskDevice, freeSpace, smartHealth, type HealthSources } from "./health-probes.js";
+import { bypassesResolved } from "./dns-heal.js";
 import { collectHealth, type HealthLine } from "./health.js";
 import { DashboardServer, type DashboardHealth, type DashboardSpec, type DashboardState, type DashboardWorker } from "./dashboard.js";
 import { CARRYOVER_KEY } from "./shared.js";
@@ -832,6 +833,19 @@ export class Bot {
    * Plain facts about each background subsystem, for /health. Reads state the
    * subsystems already keep; nothing here starts work or changes anything.
    */
+  /**
+   * F4: whether /etc/resolv.conf currently bypasses systemd-resolved (F1 logic).
+   * Best-effort — an unreadable file means "unknown", treated as no bypass.
+   * Kept here (not in the probe) so health-probes stays free of fs access.
+   */
+  private resolvConfBypass(): boolean {
+    try {
+      return bypassesResolved(readFileSync("/etc/resolv.conf", "utf8"));
+    } catch {
+      return false;
+    }
+  }
+
   healthSources(): HealthSources {
     const dns = this.tg.dnsHealStatus();
     return {
@@ -850,6 +864,8 @@ export class Bot {
         minFailures: this.cfg.dnsHealMinFailures,
         healCount: dns.healCount,
         lastPollOkAt: dns.lastPollOkAt,
+        fallbackActive: dns.fallbackActive,
+        resolvBypass: this.resolvConfBypass(),
       },
       disk: {
         warnFreeBytes: this.cfg.diskWarnFreeBytes,
@@ -1827,6 +1843,21 @@ export class Bot {
     log(`DNS heal: notifying user in ${conv}`);
     const lang = this.userPrefs.getLang(this.st.peek(chatOf(conv))?.createdBy ?? "");
     void this.tg.sendMessage(conv, tr(lang, "🔧 Bot tự sửa DNS (VPN) — polling có thể gián đoạn vài giây.", "🔧 Bot self-healed DNS (VPN) — polling may be interrupted for a few seconds.")).catch(() => {});
+  }
+
+  /**
+   * ONE notice per DNS incident, sent when polling recovers after a long outage
+   * (mirrors notifyDnsHeal's delivery: last active chat, falling back to the
+   * owner's private chat). Vietnamese, per the incident report. Best-effort: a
+   * failing send is swallowed (the network may still be settling).
+   */
+  notifyDnsRecovered(rec: { downMs: number; failures: number; cause: string; recovery: string }): void {
+    const conv = this.lastActiveConv ?? (this.cfg.allowedUserIds[0] ? String(this.cfg.allowedUserIds[0]) : undefined);
+    if (!conv) return;
+    log(`DNS recovery: notifying user in ${conv}`);
+    const minutes = Math.max(1, Math.round(rec.downMs / 60_000));
+    const text = `⚠️ Bot mất kết nối Telegram ~${minutes} phút (${rec.failures} lần lỗi) — đã hồi phục. Nguyên nhân: ${rec.cause}. Cách hồi phục: ${rec.recovery}.`;
+    void this.tg.sendMessage(conv, text).catch(() => {});
   }
 
   // ── typing indicator ─────────────────────────────────────────────────────────

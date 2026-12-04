@@ -23,7 +23,17 @@ export interface HealthSources {
   advisor: { enabled: boolean; ping: () => Promise<{ ok: boolean; sessions: number } | null> };
   /** The monitor re-checks every 6h. */
   uptime: { enabled: boolean; lastOkAt?: number };
-  dnsHeal: { enabled: boolean; consecutiveFailures: number; minFailures: number; healCount: number; lastPollOkAt?: number };
+  dnsHeal: {
+    enabled: boolean;
+    consecutiveFailures: number;
+    minFailures: number;
+    healCount: number;
+    lastPollOkAt?: number;
+    /** F2: the in-process fallback resolver is currently serving lookups. */
+    fallbackActive: boolean;
+    /** F1: /etc/resolv.conf points past systemd-resolved (read by the caller). */
+    resolvBypass?: boolean;
+  };
   /** The disk probe always runs (host-level, like the OpenCode probe). */
   disk: {
     /** Warn (not fail) when the filesystem free space drops below this many bytes. */
@@ -101,11 +111,17 @@ export function buildProbes(src: HealthSources, now: () => number): Probe[] {
       enabled: src.dnsHeal.enabled,
       check: () => {
         const d = src.dnsHeal;
-        const heals = d.healCount > 0 ? `${d.healCount} heals` : undefined;
         if (d.consecutiveFailures >= d.minFailures) {
-          return { ok: false, lastOkAt: d.lastPollOkAt, detail: `${d.consecutiveFailures} network failures${heals ? ` · ${heals}` : ""}` };
+          const parts = [`${d.consecutiveFailures} network failures`];
+          if (d.healCount > 0) parts.push(`${d.healCount} heals`);
+          if (d.resolvBypass) parts.push("resolv.conf bypasses resolved");
+          if (d.fallbackActive) parts.push("fallback DNS active");
+          return { ok: false, lastOkAt: d.lastPollOkAt, detail: parts.join(" · ") };
         }
-        return { ok: true, lastOkAt: d.lastPollOkAt, detail: heals };
+        const parts: string[] = [];
+        if (d.healCount > 0) parts.push(`${d.healCount} heals`);
+        if (d.fallbackActive) parts.push("fallback DNS active");
+        return { ok: true, lastOkAt: d.lastPollOkAt, detail: parts.length ? parts.join(" · ") : undefined };
       },
     },
     {

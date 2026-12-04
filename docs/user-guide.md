@@ -246,7 +246,24 @@ Lịch lưu **độc lập** với `/clear`. Tối đa 10 lịch.
 - Phiên dài: `/usage` để xem, `/new` → **Clear + giữ ngữ cảnh** để làm mới.
 - Muốn hỏi nhanh mà không bẩn ngữ cảnh manager: `/btw`.
 
-## 14. FAQ / sự cố thường gặp
+## 14. Yêu cầu máy chủ (DNS)
+
+Bot có thể **tự sửa DNS** khi VPN để sót DNS cũ, nhưng để tự sửa đúng thì máy
+chủ nên thoả 3 điều (xem `docs/incidents/2026-12-04-dns-outage.md`):
+
+- **`/etc/resolv.conf` phải là symlink tới `/run/systemd/resolve/stub-resolv.conf`**
+  (mặc định của systemd-resolved) — để Node đọc DNS qua systemd-resolved. Nếu
+  Tailscale/OpenVPN ghi đè file này, Node bỏ qua systemd-resolved và bot không
+  restart được resolver.
+- **Tailscale phải chạy `--accept-dns=false`** — không để Tailscale ghi
+  `nameserver` riêng vào `/etc/resolv.conf`.
+- **OpenVPN 3 nên đăng ký DNS qua systemd-resolved**:
+  `openvpn3-admin netcfg-service --config-set systemd-resolved 1`.
+
+Thoả đủ 3 điều thì DNS hỏng do VPN được bot tự khôi phục (restart
+systemd-resolved, hoặc dùng fallback resolver) mà không cần can thiệp thủ công.
+
+## 15. FAQ / sự cố thường gặp
 
 - **Bot không trả lời?** — ID Telegram của bạn có trong allowlist
   (`TELEGRAM_ALLOWED_USER_IDS`) không? Tin nhắn có bị bot hiểu là lệnh lạ không
