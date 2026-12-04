@@ -18,6 +18,8 @@ import {
   startHeal,
   finishHeal,
   probeShowsStaleDns,
+  parseResolvConf,
+  bypassesResolved,
 } from "../src/dns-heal.js";
 
 let failures = 0;
@@ -151,6 +153,61 @@ Current DNS Servers: 8.8.8.8 1.1.1.1
   check("probe: empty output → false", probeShowsStaleDns("", STALE) === false);
   check("probe: empty staleIp never matches", probeShowsStaleDns(withStale, "") === false);
   check("probe: IP prefix does not match a longer IP", probeShowsStaleDns("Current DNS Servers: 192.0.2.530 8.8.8.8", STALE) === false);
+}
+
+
+// ── F1: /etc/resolv.conf parsing + systemd-resolved bypass detection ────────
+{
+  const stub = `
+# This is a managed file; have look at systemd-resolved(8).
+nameserver 127.0.0.53
+options edns0 trust-ad
+search lan
+`;
+  const tailscale = `
+# Tailscale DNS
+nameserver 100.100.100.100
+options ndots:0
+`;
+  const openvpn = `
+# OpenVPN internal DNS
+nameserver 10.8.0.1
+`;
+  const empty = `
+# no nameservers here
+options edns0
+search lan
+`;
+
+  const pStub = parseResolvConf(stub);
+  check("parse stub: nameservers [127.0.0.53], isStub true",
+    pStub.nameservers.length === 1 && pStub.nameservers[0] === "127.0.0.53" && pStub.isStub === true, JSON.stringify(pStub));
+
+  const pTail = parseResolvConf(tailscale);
+  check("parse tailscale: nameservers [100.100.100.100], isStub false",
+    pTail.nameservers.length === 1 && pTail.nameservers[0] === "100.100.100.100" && pTail.isStub === false, JSON.stringify(pTail));
+
+  const pVpn = parseResolvConf(openvpn);
+  check("parse openvpn: internal nameserver, isStub false",
+    pVpn.nameservers.length === 1 && pVpn.nameservers[0] === "10.8.0.1" && pVpn.isStub === false, JSON.stringify(pVpn));
+
+  const pEmpty = parseResolvConf(empty);
+  check("parse no-nameserver file: empty list, isStub false",
+    pEmpty.nameservers.length === 0 && pEmpty.isStub === false, JSON.stringify(pEmpty));
+
+  const pMulti = parseResolvConf("nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
+  check("parse: multiple nameservers kept in order",
+    pMulti.nameservers.join(",") === "1.1.1.1,8.8.8.8" && pMulti.isStub === false, JSON.stringify(pMulti));
+
+  const pComments = parseResolvConf("# nameserver 9.9.9.9\n; nameserver 149.112.112.112\nnameserver 1.1.1.1\n");
+  check("parse: comment lines (# and ;) are ignored",
+    pComments.nameservers.length === 1 && pComments.nameservers[0] === "1.1.1.1", JSON.stringify(pComments));
+
+  check("bypass: stub file (127.0.0.53) -> false", bypassesResolved(stub) === false);
+  check("bypass: tailscale file -> true", bypassesResolved(tailscale) === true);
+  check("bypass: openvpn file -> true", bypassesResolved(openvpn) === true);
+  check("bypass: no nameservers -> false (do not act on empty)", bypassesResolved(empty) === false);
+  check("bypass: mixed stub + other -> false (stub present)", bypassesResolved("nameserver 127.0.0.53\nnameserver 1.1.1.1\n") === false);
 }
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} CHECK(S) FAILED`);

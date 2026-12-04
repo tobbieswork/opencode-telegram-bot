@@ -93,3 +93,39 @@ export function probeShowsStaleDns(output: string, staleIp: string): boolean {
   // Match whole tokens so "10.0.0.1" doesn't match "10.0.0.12".
   return output.split(/[\s,]+/).includes(staleIp);
 }
+
+/**
+ * The stub listener systemd-resolved binds at 127.0.0.53. When /etc/resolv.conf
+ * points here, Node's lookups go through systemd-resolved (and the resolver
+ * restart in runDnsHeal can fix a stale VPN server). Any other nameserver
+ * means Node reads the file's servers directly, bypassing resolved entirely.
+ */
+export const RESOLVED_STUB_IP = "127.0.0.53";
+
+/**
+ * Parse the `nameserver` lines of an /etc/resolv.conf file. Blank lines and
+ * comment lines (starting with `#` or `;`) are ignored; other directives
+ * (search, options, ...) are skipped. Returns the nameservers in file order
+ * plus `isStub` — true when systemd-resolved's stub (127.0.0.53) is present.
+ */
+export function parseResolvConf(text: string): { nameservers: string[]; isStub: boolean } {
+  const nameservers: string[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const m = /^nameserver\s+(\S+)/.exec(line);
+    if (m) nameservers.push(m[1]);
+  }
+  return { nameservers, isStub: nameservers.includes(RESOLVED_STUB_IP) };
+}
+
+/**
+ * True when the file names at least one nameserver and NONE of them is
+ * systemd-resolved's stub — i.e. Node bypasses systemd-resolved, so restarting
+ * resolved cannot help (the file's servers are what Node actually queries).
+ * A file with no nameservers returns false: there is nothing to act on.
+ */
+export function bypassesResolved(text: string): boolean {
+  const { nameservers, isStub } = parseResolvConf(text);
+  return nameservers.length > 0 && !isStub;
+}

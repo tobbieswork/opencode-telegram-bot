@@ -1,5 +1,5 @@
 import { exec as execCb } from "node:child_process";
-import { createWriteStream, unlinkSync } from "node:fs";
+import { createWriteStream, readFileSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { log, warn, error } from "./logger.js";
@@ -17,6 +17,8 @@ import {
   startHeal,
   finishHeal,
   probeShowsStaleDns,
+  parseResolvConf,
+  bypassesResolved,
 } from "./dns-heal.js";
 
 export type Message = {
@@ -266,6 +268,12 @@ export class Telegram {
   private onDnsHeal?: PollOptions["onDnsHeal"];
   /** Epoch ms of the last successful getUpdates round-trip (0 = none yet). Read by /health. */
   private lastPollOkAt = 0;
+  /**
+   * What the most recent heal check concluded, for the post-incident notice:
+   * "bypass" (resolv.conf points past systemd-resolved), "stale" (a stale VPN
+   * DNS server was restarted), or null (no heal check yet / inconclusive).
+   */
+  private lastHealCause: "bypass" | "stale" | null = null;
 
   /** Snapshot of the DNS-heal counters + last good poll, for /health (read-only). */
   dnsHealStatus(): { consecutiveFailures: number; healCount: number; lastPollOkAt?: number } {
@@ -827,6 +835,23 @@ export class Telegram {
     let restarted = false;
     log(`DNS heal: ${failures} fetch failures in a row (heal check #${st.healCount})`);
     try {
+      // F1: before touching resolved, check whether /etc/resolv.conf even
+      // points AT systemd-resolved. When Tailscale/OpenVPN overwrote it with
+      // their own nameservers, Node queries those directly, so restarting
+      // resolved changes nothing — report the real cause and skip the restart
+      // (mirrors the no-stale-DNS path below: log a reason, do not restart).
+      let resolvText: string | null = null;
+      try {
+        resolvText = readFileSync("/etc/resolv.conf", "utf8");
+      } catch {
+        resolvText = null; // unreadable -> treat as unknown, proceed as today
+      }
+      if (resolvText != null && bypassesResolved(resolvText)) {
+        this.lastHealCause = "bypass";
+        const { nameservers } = parseResolvConf(resolvText);
+        log(`DNS heal: /etc/resolv.conf bypasses systemd-resolved (nameservers: ${nameservers.join(", ")}) — restart would not help`);
+        return;
+      }
       // Read-only probe first: restart ONLY if the stale VPN DNS is really still
       // configured. Without that proof this is an ordinary outage (Telegram or
       // the internet is down) and restarting systemd-resolved would not help.
@@ -840,6 +865,7 @@ export class Telegram {
         return;
       }
       log("DNS heal: stale VPN DNS still configured — restarting systemd-resolved");
+      this.lastHealCause = "stale";
       const res = await execCapture(DNS_HEAL_CMD);
       restarted = res.code === 0;
       log(`DNS heal: ${DNS_HEAL_CMD} → exit ${res.code}${res.code === 0 ? "" : ` (${(res.out.split("\n")[0] ?? "").slice(0, 200)})`}`);
