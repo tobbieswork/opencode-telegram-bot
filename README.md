@@ -368,6 +368,7 @@ All settings are environment variables (see `.env.example`).
 | `OPENCODE_TG_DNS_STALE_IP` | | — | The VPN DNS server IP that lingers after an unclean VPN stop (empty keeps the heal off) |
 | `OPENCODE_TG_DNS_HEAL_MIN_FAILURES` | | `3` | Consecutive network failures before a heal may run |
 | `OPENCODE_TG_DNS_HEAL_COOLDOWN_MS` | | `600000` | Minimum gap between two heals, in ms |
+| `OPENCODE_TG_DNS_FALLBACK` | | `1.1.1.1,8.8.8.8` | Comma-separated public DNS servers for the in-process fallback resolver (used when system DNS is broken but the internet is up); empty string disables the fallback |
 | `OPENCODE_TG_NEXT_STEPS` | | on | Rule-based next-step buttons when a turn ends (Review / Board / New session, keep context); `0` disables (behaves exactly as before) |
 | `OPENCODE_TG_SUGGEST` | | off | Quick replies: ask the model to end a reply with `[OPTIONS: …]` buttons; `1`/`true`/`on` enables (off = identical to before) |
 | `OPENCODE_TG_NEXT_MIN_SECS` | | `90` | Min turn length (s) for the Review button on a plain session |

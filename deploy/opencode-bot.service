@@ -1,3 +1,11 @@
+# DNS resilience — server requirements (see docs/incidents/2026-12-04-dns-outage.md):
+#   - /etc/resolv.conf must be a symlink to /run/systemd/resolve/stub-resolv.conf
+#   - Tailscale must run with --accept-dns=false (do not let it write its own nameserver)
+#   - OpenVPN 3 should register DNS via systemd-resolved:
+#       openvpn3-admin netcfg-service --config-set systemd-resolved 1
+# Without these, the bot's DNS self-heal (systemd-resolved restart / in-process
+# fallback resolver) cannot fix lookups, because Node bypasses systemd-resolved.
+#
 # User-level systemd unit for the OpenCode Telegram bot.
 #
 # Install:
