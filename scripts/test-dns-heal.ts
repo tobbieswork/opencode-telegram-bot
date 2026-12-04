@@ -20,6 +20,9 @@ import {
   probeShowsStaleDns,
   parseResolvConf,
   bypassesResolved,
+  isDnsLookupError,
+  shouldEnableFallback,
+  shouldDisableFallback,
 } from "../src/dns-heal.js";
 
 let failures = 0;
@@ -33,7 +36,7 @@ function check(name: string, cond: boolean, detail?: string): void {
 
 const MIN = 60_000;
 const STALE = "192.0.2.53"; // sample/demo address (TEST-NET-1), not a real server
-const cfg: DnsHealConfig = { enabled: true, staleIp: STALE, minFailures: 3, cooldownMs: 10 * MIN };
+const cfg: DnsHealConfig = { enabled: true, staleIp: STALE, minFailures: 3, cooldownMs: 10 * MIN, fallbackServers: ["1.1.1.1", "8.8.8.8"] };
 const T = 1_000_000_000; // arbitrary "now"
 
 /** A state with `n` consecutive failures (no heal yet). */
@@ -53,6 +56,7 @@ function failed(n: number): HealState {
 {
   const s = freshHealState();
   check("fresh: zero failures, never healed, not in flight", s.consecutiveFailures === 0 && s.lastHealAt === 0 && s.healCount === 0 && !s.healInFlight);
+  check("fresh: fallback resolver off", s.fallbackActive === false && s.fallbackSince === 0);
   check("fresh: shouldHeal is false", shouldHeal(s, T, cfg) === false);
 }
 
@@ -208,6 +212,39 @@ search lan
   check("bypass: openvpn file -> true", bypassesResolved(openvpn) === true);
   check("bypass: no nameservers -> false (do not act on empty)", bypassesResolved(empty) === false);
   check("bypass: mixed stub + other -> false (stub present)", bypassesResolved("nameserver 127.0.0.53\nnameserver 1.1.1.1\n") === false);
+}
+
+
+// ── F2: in-process fallback resolver — pure decisions ───────────────────────
+{
+  // isDnsLookupError matrix
+  check("dns-err: direct EAI_AGAIN -> true", isDnsLookupError({ code: "EAI_AGAIN", message: "x" }) === true);
+  check("dns-err: direct ENOTFOUND -> true", isDnsLookupError({ code: "ENOTFOUND" }) === true);
+  check("dns-err: direct EAI_NODATA -> true", isDnsLookupError({ code: "EAI_NODATA" }) === true);
+  check("dns-err: nested cause.cause.code -> true",
+    isDnsLookupError({ code: "FETCH_FAILED", cause: { code: "UND_ERR", cause: { code: "EAI_AGAIN" } } }) === true);
+  check("dns-err: non-DNS code (ECONNRESET) -> false", isDnsLookupError({ code: "ECONNRESET" }) === false);
+  check("dns-err: nested non-DNS code -> false", isDnsLookupError({ code: "X", cause: { code: "ECONNRESET" } }) === false);
+  check("dns-err: plain Error without code -> false", isDnsLookupError(new Error("plain")) === false);
+  check("dns-err: null/undefined safe", isDnsLookupError(null) === false && isDnsLookupError(undefined) === false);
+  check("dns-err: deeper than 3 cause levels is not walked",
+    isDnsLookupError({ cause: { cause: { cause: { cause: { code: "EAI_AGAIN" } } } } }) === false);
+
+  // shouldEnableFallback decision table
+  const on = { ...cfg }; // enabled, servers, threshold 3
+  check("fb-enable: below minFailures -> false", shouldEnableFallback(failed(2), T, on) === false);
+  check("fb-enable: at minFailures -> true", shouldEnableFallback(failed(3), T, on) === true);
+  check("fb-enable: already active -> false", (() => { const s = failed(3); s.fallbackActive = true; return shouldEnableFallback(s, T, on); })() === false);
+  check("fb-enable: empty servers (disabled) -> false", shouldEnableFallback(failed(5), T, { ...on, fallbackServers: [] }) === false);
+  check("fb-enable: master switch off -> false", shouldEnableFallback(failed(5), T, { ...on, enabled: false }) === false);
+  check("fb-enable: heal in flight -> false (shares shouldHeal guard)", (() => { const s = failed(3); s.healInFlight = true; return shouldEnableFallback(s, T, on); })() === false);
+  check("fb-enable: within heal cooldown -> false (shares shouldHeal guard)",
+    (() => { const s = failed(3); s.lastHealAt = T - 1 * MIN; return shouldEnableFallback(s, T, on); })() === false);
+
+  // shouldDisableFallback
+  check("fb-disable: active + system lookup ok -> true", (() => { const s = freshHealState(); s.fallbackActive = true; return shouldDisableFallback(s, true); })() === true);
+  check("fb-disable: active but system lookup failing -> false", (() => { const s = freshHealState(); s.fallbackActive = true; return shouldDisableFallback(s, false); })() === false);
+  check("fb-disable: not active -> false", (() => { const s = freshHealState(); return shouldDisableFallback(s, true); })() === false);
 }
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} CHECK(S) FAILED`);

@@ -128,6 +128,11 @@ export interface Config {
   dnsHealMinFailures: number;
   /** Minimum gap between two DNS heals, ms. */
   dnsHealCooldownMs: number;
+  /**
+   * Public DNS servers for the in-process fallback resolver (F2): used by
+   * undici when system DNS is broken but the internet is up. Empty = disabled.
+   */
+  dnsFallbackServers: string[];
   /** Send final model replies as native rich Markdown (server-side GFM) instead of hand-rolled HTML. */
   richReplies: boolean;
   /**
@@ -348,6 +353,7 @@ export function loadConfig(root: string): Config {
     dnsStaleIp: process.env.OPENCODE_TG_DNS_STALE_IP?.trim() ?? "",
     dnsHealMinFailures: parseIntSetting("OPENCODE_TG_DNS_HEAL_MIN_FAILURES", 3, 1),
     dnsHealCooldownMs: parseIntSetting("OPENCODE_TG_DNS_HEAL_COOLDOWN_MS", 10 * 60_000, 1000),
+    dnsFallbackServers: parseDnsFallbackServers(process.env.OPENCODE_TG_DNS_FALLBACK),
     // Default OFF: only an explicit "1"/"true" enables rich (server-side GFM) replies.
     richReplies: process.env.OPENCODE_TG_RICH === "1" || process.env.OPENCODE_TG_RICH === "true",
     // Default OFF: only an explicit "1"/"true" enables live streaming drafts.
@@ -435,6 +441,18 @@ function parseIntSetting(name: string, fallback: number, min: number): number {
    if (Number.isInteger(n) && n >= min) return n;
    warn(`${name}=${raw} is not a whole number >= ${min} — using ${fallback}`);
    return fallback;
+}
+
+/**
+ * OPENCODE_TG_DNS_FALLBACK: comma-separated public DNS servers for the
+ * in-process fallback resolver (F2). Defaults to 1.1.1.1,8.8.8.8; an empty
+ * (or whitespace) value disables the fallback entirely.
+ */
+function parseDnsFallbackServers(raw: string | undefined): string[] {
+  if (raw === undefined) return ["1.1.1.1", "8.8.8.8"];
+  const t = raw.trim();
+  if (t === "") return [];
+  return t.split(",").map((x) => x.trim()).filter(Boolean);
 }
 
 type AdvisorConfig = Pick<

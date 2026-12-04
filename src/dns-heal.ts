@@ -32,6 +32,11 @@ export interface DnsHealConfig {
   minFailures: number;
   /** Minimum gap between two heals, ms (OPENCODE_TG_DNS_HEAL_COOLDOWN_MS). */
   cooldownMs: number;
+  /**
+   * Public DNS servers for the in-process fallback resolver (F2). Empty = the
+   * fallback is disabled. (OPENCODE_TG_DNS_FALLBACK)
+   */
+  fallbackServers: string[];
 }
 
 /** Per-process bookkeeping for the heal (kept on the Telegram client). */
@@ -44,10 +49,21 @@ export interface HealState {
   healCount: number;
   /** True while a heal command is running — blocks a second overlapping heal. */
   healInFlight: boolean;
+  /** True while the in-process fallback resolver (F2) is serving lookups. */
+  fallbackActive: boolean;
+  /** When the fallback resolver was enabled (ms epoch); 0 = never. */
+  fallbackSince: number;
 }
 
 export function freshHealState(): HealState {
-  return { consecutiveFailures: 0, lastHealAt: 0, healCount: 0, healInFlight: false };
+  return {
+    consecutiveFailures: 0,
+    lastHealAt: 0,
+    healCount: 0,
+    healInFlight: false,
+    fallbackActive: false,
+    fallbackSince: 0,
+  };
 }
 
 /** One getUpdates attempt failed at the network level (undici `fetch failed`). */
@@ -128,4 +144,53 @@ export function parseResolvConf(text: string): { nameservers: string[]; isStub: 
 export function bypassesResolved(text: string): boolean {
   const { nameservers, isStub } = parseResolvConf(text);
   return nameservers.length > 0 && !isStub;
+}
+
+
+/** DNS error codes that mean the lookup itself failed (not a dropped connection). */
+const DNS_LOOKUP_CODES = new Set(["EAI_AGAIN", "ENOTFOUND", "EAI_NODATA"]);
+
+/**
+ * True when `errLike` — or any error in its `cause` chain up to 3 levels deep —
+ * carries a DNS-lookup failure code (EAI_AGAIN / ENOTFOUND / EAI_NODATA). This
+ * is what lets us tell "system DNS is broken" apart from an ordinary transport
+ * error (ECONNRESET, TLS drop, ...) when deciding to switch to the fallback
+ * resolver. Pure and null-safe: non-error inputs simply return false.
+ */
+export function isDnsLookupError(errLike: unknown): boolean {
+  let cur: any = errLike;
+  for (let depth = 0; cur != null && depth <= 3; depth++) {
+    if (typeof cur.code === "string" && DNS_LOOKUP_CODES.has(cur.code)) return true;
+    cur = cur.cause;
+  }
+  return false;
+}
+
+/**
+ * True when the in-process fallback resolver (F2) should be switched on now.
+ * Shares shouldHeal's gate — master switch, failure threshold, and the
+ * in-flight/cooldown guards — because the fallback and the resolver restart are
+ * two views of the same "system DNS is stuck" situation and should not fight:
+ * we do not flip the dispatcher while a restart is already in flight, and we
+ * give a fresh restart its cooldown window before reaching for the fallback.
+ * On top of that it needs a configured, non-empty server list and the fallback
+ * to not already be active.
+ */
+export function shouldEnableFallback(state: HealState, now: number, cfg: DnsHealConfig): boolean {
+  if (!cfg.enabled) return false;
+  if (cfg.fallbackServers.length === 0) return false;
+  if (state.fallbackActive) return false;
+  if (state.consecutiveFailures < cfg.minFailures) return false;
+  if (state.healInFlight) return false;
+  if (state.lastHealAt > 0 && now - state.lastHealAt < cfg.cooldownMs) return false;
+  return true;
+}
+
+/**
+ * True when the fallback resolver should be switched off again: it is active
+ * and a plain system lookup now succeeds, i.e. the system DNS has recovered and
+ * we can hand lookups back to the OS resolver.
+ */
+export function shouldDisableFallback(state: HealState, systemLookupOk: boolean): boolean {
+  return state.fallbackActive && systemLookupOk;
 }

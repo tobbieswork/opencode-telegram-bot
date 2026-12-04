@@ -2,6 +2,8 @@ import { exec as execCb } from "node:child_process";
 import { createWriteStream, readFileSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
+import dns from "node:dns";
+import { Agent } from "undici";
 import { log, warn, error } from "./logger.js";
 import { ConvKey, parseConv } from "./conv.js";
 import { redactSecrets } from "./redact.js";
@@ -19,6 +21,9 @@ import {
   probeShowsStaleDns,
   parseResolvConf,
   bypassesResolved,
+  isDnsLookupError,
+  shouldEnableFallback,
+  shouldDisableFallback,
 } from "./dns-heal.js";
 
 export type Message = {
@@ -274,6 +279,10 @@ export class Telegram {
    * DNS server was restarted), or null (no heal check yet / inconclusive).
    */
   private lastHealCause: "bypass" | "stale" | null = null;
+  /** Lazy singleton undici Agent that resolves via the configured public DNS (F2). */
+  private fallbackAgent: Agent | null = null;
+  /** True once the fallback resolver was active during the current failure streak (for the notice). */
+  private fallbackUsedInStreak = false;
 
   /** Snapshot of the DNS-heal counters + last good poll, for /health (read-only). */
   dnsHealStatus(): { consecutiveFailures: number; healCount: number; lastPollOkAt?: number } {
@@ -282,6 +291,66 @@ export class Telegram {
       healCount: this.healState?.healCount ?? 0,
       lastPollOkAt: this.lastPollOkAt || undefined,
     };
+  }
+
+  /**
+   * Lazily build (once) the undici Agent behind the F2 fallback resolver: it
+   * connects to Telegram through a custom `lookup` that queries the configured
+   * public DNS servers directly (dns.Resolver), bypassing a broken system
+   * resolver. Null when no fallback servers are configured (fallback disabled).
+   */
+  private getFallbackAgent(): Agent | null {
+    const servers = this.healCfg?.fallbackServers ?? [];
+    if (servers.length === 0) return null;
+    if (!this.fallbackAgent) {
+      // A dedicated resolver pointed at the public servers (the OS resolver is
+      // precisely what is broken). The 5s timeout bounds each query.
+      const resolver = new dns.Resolver({ timeout: 5000 });
+      resolver.setServers(servers);
+      const resolve4 = (h: string): Promise<string[]> =>
+        new Promise<string[]>((res, rej) => resolver.resolve4(h, (err, addrs) => (err ? rej(err) : res(addrs))));
+      const resolve6 = (h: string): Promise<string[]> =>
+        new Promise<string[]>((res, rej) => resolver.resolve6(h, (err, addrs) => (err ? rej(err) : res(addrs))));
+      const notFound = (hostname: string) => {
+        const e: any = new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+        e.code = "ENOTFOUND";
+        return e;
+      };
+      this.fallbackAgent = new Agent({
+        connect: {
+          // Resolve via the public servers instead of the (broken) OS resolver.
+          // `family`/`all` are honored the way net.lookup documents them; on any
+          // failure we hand the error back so undici reports it normally.
+          lookup: ((hostname: string, opts: any, cb: any) => {
+            if (opts?.all === true) {
+              Promise.allSettled([resolve4(hostname), resolve6(hostname)]).then(([a, b]) => {
+                const addrs: { address: string; family: number }[] = [];
+                if (a.status === "fulfilled") for (const ip of a.value) addrs.push({ address: ip, family: 4 });
+                if (b.status === "fulfilled") for (const ip of b.value) addrs.push({ address: ip, family: 6 });
+                if (addrs.length === 0) return cb(notFound(hostname));
+                cb(null, addrs);
+              });
+              return;
+            }
+            const want6 = opts?.family === 6;
+            const q = want6 ? resolve6(hostname) : resolve4(hostname);
+            q.then(
+              (addrs) => (addrs.length ? cb(null, addrs[0], want6 ? 6 : 4) : cb(notFound(hostname))),
+              (err) => cb(err),
+            );
+          }) as any,
+        },
+      });
+    }
+    return this.fallbackAgent;
+  }
+
+  /**
+   * The undici dispatcher to pass to fetch while the F2 fallback resolver is
+   * active; undefined otherwise, so the default path carries zero overhead.
+   */
+  private dnsDispatcher(): Agent | undefined {
+    return this.healState?.fallbackActive ? (this.getFallbackAgent() ?? undefined) : undefined;
   }
 
   /**
@@ -346,18 +415,27 @@ export class Telegram {
   private async apiOnce<T = unknown>(method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(this.url(method), {
+      // F2: while the fallback resolver is active, route this request through an
+      // undici dispatcher that resolves via the configured public DNS servers
+      // (see dnsDispatcher); otherwise the default path, at zero overhead.
+      const init: RequestInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body ?? {}),
         signal,
-      });
+      };
+      const dispatcher = this.dnsDispatcher();
+      if (dispatcher) (init as { dispatcher?: unknown }).dispatcher = dispatcher;
+      res = await fetch(this.url(method), init);
     } catch (e) {
       if (signal?.aborted || (e as Error)?.name === "AbortError") throw e;
       // Network-level failure (undici `fetch failed`, ECONNRESET, …) — as opposed to
       // a Telegram HTTP error response, which means the network itself is working.
       const ne: any = new Error(`Network error calling ${method}: ${(e as Error).message}`);
       ne.network = true;
+      // Preserve the original cause chain so isDnsLookupError can find a DNS
+      // failure code nested inside undici's `fetch failed` wrapper (F2).
+      ne.cause = e;
       throw ne;
     }
     const json: any = await res.json().catch(() => null);
@@ -440,9 +518,10 @@ export class Telegram {
     });
     let bytes = 0;
     try {
-      const res = await fetch(`https://api.telegram.org/file/bot${this.token}/${filePath}`, {
-        signal: ac.signal,
-      });
+      const dlInit: RequestInit = { signal: ac.signal };
+      const dlDispatcher = this.dnsDispatcher();
+      if (dlDispatcher) (dlInit as { dispatcher?: unknown }).dispatcher = dlDispatcher;
+      const res = await fetch(`https://api.telegram.org/file/bot${this.token}/${filePath}`, dlInit);
       if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`);
       for await (const chunk of res.body) {
         if (writeError) break; // break cancels the response stream
@@ -593,7 +672,10 @@ export class Telegram {
       form.append("caption_parse_mode", "HTML");
       form.append("disable_web_page_preview", "true");
     }
-    const res = await fetch(this.url("sendDocument"), { method: "POST", body: form });
+    const sdInit: RequestInit = { method: "POST", body: form };
+    const sdDispatcher = this.dnsDispatcher();
+    if (sdDispatcher) (sdInit as { dispatcher?: unknown }).dispatcher = sdDispatcher;
+    const res = await fetch(this.url("sendDocument"), sdInit);
     const json: any = await res.json().catch(() => null);
     if (!json?.ok) {
       const err: any = new Error(`Telegram sendDocument failed: ${json?.description ?? `HTTP ${res.status}`}`);
@@ -770,7 +852,24 @@ export class Telegram {
             allowed_updates: ["message", "callback_query", "stopped_message_generation", "message_reaction"],
           }, this.abort.signal)) ?? [];
         this.lastPollOkAt = Date.now();
+        // F2: while the fallback resolver is active, cheaply check whether the
+        // system DNS has recovered; if so, hand lookups back to the OS resolver.
+        // The lookup is always caught, so it can never throw into the poll loop.
+        if (this.healState?.fallbackActive) {
+          // Cheap, bounded system-DNS check: race the OS lookup against a 3s
+          // budget so a hanging resolver can't stall the poll loop. (dns.lookup
+          // has no timeout option, so the budget is enforced here.) Never throws.
+          const sysOk = await Promise.race([
+            dns.promises.lookup("api.telegram.org").then(() => true).catch(() => false),
+            new Promise<false>((resolve) => setTimeout(() => resolve(false), 3000)),
+          ]);
+          if (sysOk && shouldDisableFallback(this.healState, true)) {
+            this.healState.fallbackActive = false;
+            log("DNS heal: system DNS recovered — fallback resolver off");
+          }
+        }
         if (this.healState) recordSuccess(this.healState);
+        this.fallbackUsedInStreak = false; // streak is over; the next one starts fresh
       } catch (e) {
         if (this.stopped) break;
         const err = e as any;
@@ -782,6 +881,16 @@ export class Telegram {
           const networkish = err?.network === true || /fetch failed/i.test(err?.message ?? "");
           if (networkish) {
             recordNetworkFailure(this.healState, Date.now());
+            // F2: when the failures are DNS lookups and the fallback is eligible,
+            // switch to the in-process fallback resolver. Checked BEFORE runDnsHeal
+            // so the heal's in-flight flag (set synchronously by startHeal) cannot
+            // block it on this cycle.
+            if (isDnsLookupError(err) && shouldEnableFallback(this.healState, Date.now(), this.healCfg)) {
+              this.healState.fallbackActive = true;
+              this.healState.fallbackSince = Date.now();
+              this.fallbackUsedInStreak = true;
+              log(`DNS heal: fallback resolver active (servers: ${this.healCfg.fallbackServers.join(", ")})`);
+            }
             if (shouldHeal(this.healState, Date.now(), this.healCfg)) void this.runDnsHeal();
           } else {
             recordSuccess(this.healState);

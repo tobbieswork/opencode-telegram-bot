@@ -43,6 +43,7 @@ async function main(): Promise<void> {
     staleIp: cfg.dnsStaleIp,
     minFailures: cfg.dnsHealMinFailures,
     cooldownMs: cfg.dnsHealCooldownMs,
+    fallbackServers: cfg.dnsFallbackServers,
   });
   const me = await tg.getMe();
   log(`Telegram bot: @${me.username ?? "?"} (id ${me.id}) · topics in private chats: ${me.has_topics_enabled ? "on" : "off"}`);
