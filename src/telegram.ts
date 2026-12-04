@@ -295,10 +295,11 @@ export class Telegram {
   private fallbackUsedInStreak = false;
 
   /** Snapshot of the DNS-heal counters + last good poll, for /health (read-only). */
-  dnsHealStatus(): { consecutiveFailures: number; healCount: number; lastPollOkAt?: number } {
+  dnsHealStatus(): { consecutiveFailures: number; healCount: number; fallbackActive: boolean; lastPollOkAt?: number } {
     return {
       consecutiveFailures: this.healState?.consecutiveFailures ?? 0,
       healCount: this.healState?.healCount ?? 0,
+      fallbackActive: this.healState?.fallbackActive ?? false,
       lastPollOkAt: this.lastPollOkAt || undefined,
     };
   }

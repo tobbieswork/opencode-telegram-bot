@@ -70,7 +70,7 @@ async function main(): Promise<void> {
       prWatch: { enabled: true, intervalMs: 5 * MIN, lastOkAt: NOW - 2 * MIN },
       advisor: { enabled: true, ping: async () => ({ ok: true, sessions: 2 }) },
       uptime: { enabled: true, lastOkAt: NOW - 3 * 3600_000 },
-      dnsHeal: { enabled: true, consecutiveFailures: 0, minFailures: 3, healCount: 0, lastPollOkAt: NOW - 10_000 },
+      dnsHeal: { enabled: true, consecutiveFailures: 0, minFailures: 3, healCount: 0, lastPollOkAt: NOW - 10_000, fallbackActive: false, resolvBypass: false },
       disk: {
         warnFreeBytes: 10 * 1024 ** 3,
         facts: async () => ({ opencodeBytes: 711 * 1024 * 1024, dataBytes: 42 * 1024 * 1024, freeBytes: 277 * 1024 ** 3, smart: null }),
@@ -108,6 +108,10 @@ async function main(): Promise<void> {
     check("dns-heal below the failure threshold -> ok", byId(await run((s) => { s.dnsHeal.consecutiveFailures = 2; }), "dns-heal").status === "ok");
     check("dns-heal at the failure threshold -> fail", byId(await run((s) => { s.dnsHeal.consecutiveFailures = 3; }), "dns-heal").status === "fail");
     check("dns-heal reports how many heals ran", byId(await run((s) => { s.dnsHeal.healCount = 2; }), "dns-heal").detail === "2 heals");
+const bypassLine = byId(await run((s) => { s.dnsHeal.consecutiveFailures = 3; s.dnsHeal.resolvBypass = true; }), "dns-heal");
+check("dns-heal failing + resolv.conf bypass -> fail with bypass in detail", bypassLine.status === "fail" && /resolv\.conf bypasses resolved/.test(bypassLine.detail), bypassLine.detail);
+const fbLine = byId(await run((s) => { s.dnsHeal.fallbackActive = true; }), "dns-heal");
+check("dns-heal fallback active -> detail mentions fallback", /fallback DNS active/.test(fbLine.detail), fbLine.detail);
     check("dns-heal off -> off", byId(await run((s) => { s.dnsHeal.enabled = false; }), "dns-heal").status === "off");
 
     // ── disk: sizes, free-space warn threshold, optional SMART ──────

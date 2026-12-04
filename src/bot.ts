@@ -77,6 +77,7 @@ import { log, warn, error } from "./logger.js";
 import { audit } from "./audit.js";
 import { advisorHealth } from "./advisor/advisor-client.js";
 import { buildProbes, dirSize, diskDevice, freeSpace, smartHealth, type HealthSources } from "./health-probes.js";
+import { bypassesResolved } from "./dns-heal.js";
 import { collectHealth, type HealthLine } from "./health.js";
 import { DashboardServer, type DashboardHealth, type DashboardSpec, type DashboardState, type DashboardWorker } from "./dashboard.js";
 import { CARRYOVER_KEY } from "./shared.js";
@@ -832,6 +833,19 @@ export class Bot {
    * Plain facts about each background subsystem, for /health. Reads state the
    * subsystems already keep; nothing here starts work or changes anything.
    */
+  /**
+   * F4: whether /etc/resolv.conf currently bypasses systemd-resolved (F1 logic).
+   * Best-effort — an unreadable file means "unknown", treated as no bypass.
+   * Kept here (not in the probe) so health-probes stays free of fs access.
+   */
+  private resolvConfBypass(): boolean {
+    try {
+      return bypassesResolved(readFileSync("/etc/resolv.conf", "utf8"));
+    } catch {
+      return false;
+    }
+  }
+
   healthSources(): HealthSources {
     const dns = this.tg.dnsHealStatus();
     return {
@@ -850,6 +864,8 @@ export class Bot {
         minFailures: this.cfg.dnsHealMinFailures,
         healCount: dns.healCount,
         lastPollOkAt: dns.lastPollOkAt,
+        fallbackActive: dns.fallbackActive,
+        resolvBypass: this.resolvConfBypass(),
       },
       disk: {
         warnFreeBytes: this.cfg.diskWarnFreeBytes,
