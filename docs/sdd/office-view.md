@@ -198,6 +198,9 @@ One-time manual setup the user must do (not code): in BotFather, create the Mini
 - Sound, day and night themes, user-chosen desk decorations.
 - Multi-Manager rooms (several Manager conversations side by side).
 
-## 8. Findings (filled in by task O0)
+## 8. Findings (O0, 2026-12-07)
 
-_Empty until O0 runs._
+- **Route chosen: Tailscale Serve.** A static "hello" page served via `tailscale serve --bg --set-path=/office-hello <dir>` at `https://ubuntu.taile3e331.ts.net/office-hello/` returned HTTP 200 from the server and **rendered in the Telegram in-app browser on the user's iPhone** (user-confirmed 2026-12-07).
+- **Direct-link behaviour verified:** tapping a plain HTTPS URL in a Telegram chat opens the in-app browser and loads the page — this validates the R1.2 URL-button path for groups/forums. The `web_app` button path (private chats) can only be tested once the BotFather Mini App exists (task O7).
+- **Phone requirement:** the iPhone must have the Tailscale app connected when opening the room (it was off the tailnet for 4 days before O0). The `/office` command reply (O4) must state this in one line, per section 5.6.
+- **Office URL for the room:** the O7 BotFather Mini App URL will be the Tailscale Serve base of the real server (same tailnet domain, a different path); the hello page is temporary and will be removed when the real server ships (O3+).
