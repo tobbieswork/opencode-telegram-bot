@@ -105,6 +105,7 @@ import type { Discipline } from "./security/briefs.js";
 import { cmdSchedule, handleScheduleCallback, schCb } from "./commands/schedule.js";
 import { Advisor } from "./advisor/advisor.js";
 import { cmdHelp, cmdHealth, cmdNote, cmdRotation, handleNoteCallback, cmdLang, cmdStyle } from "./commands/meta.js";
+import { cmdOffice } from "./commands/office.js";
 import { cmdSpec, handleSpecCallback, scanSpecs, specAutoContinue, specCb, specrunCb, specblockedCb, specrunokCb, specrerunCb, speccancelCb, spcaccCb, spcautoCb, spcredoCb, spcredocancelCb, spcstopCb, spcprCb, spcreadyCb, spccleanCb } from "./commands/spec.js";
 import { trackPending as trackPendingFree, drainInflight as drainInflightFree, notifyQueuedNotRunning as notifyQueuedNotRunningFree, runPrompt as runPromptFree, runPromptTask as runPromptTaskFree, drainQueue as drainQueueFree, stopCurrent as stopCurrentFree } from "./commands/prompt-runner.js";
 import {
@@ -2342,6 +2343,8 @@ export class Bot {
         return cmdContext(this, conv, state);
       case "/usage":
         return cmdUsage(this, conv, arg);
+      case "/office":
+        return cmdOffice(this, conv, uid);
       case "/history":
         return cmdHistory(this, conv, state);
       case "/watch":
