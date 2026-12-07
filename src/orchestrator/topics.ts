@@ -1,6 +1,6 @@
 import { convKey, type ConvKey } from "../conv.js";
 import { log, warn } from "../logger.js";
-import { selectFinishedWorkers, WorkerConv } from "../prune.js";
+import { selectFinishedWorkers, selectStaleFinishedWorkers, WorkerConv } from "../prune.js";
 import type { Orchestrator } from "../orchestrator.js";
 import { purgeConv } from "./purge.js";
 
@@ -84,28 +84,66 @@ export async function reapPendingTopicDeletes(o: Orchestrator): Promise<void> {
 }
 
 /**
- * Retroactive auto-close at startup: a worker that finished before auto-close
- * existed (or while the service was down/restarting) never got its topic
- * closed and now sits open forever. Close the topic of every finished worker
- * (done/failed/stopped); closing an already-closed topic is a no-op, so this
- * is safe to re-run on every restart. Best-effort — it never fails startup.
- * Returns the number of topics attempted.
+ * Startup sweep for finished workers, in two passes:
+ *  1. AUTO-PURGE (cfg.autoPurgeDays > 0): fully RETIRE finished workers
+ *     (done/failed/stopped) untouched for more than autoPurgeDays days —
+ *     delete the Telegram topic, then purgeConv (worktree + session + state).
+ *     A failed purge (worktree removal error) keeps the state so /prune or
+ *     the next startup can retry. This is what keeps the backlog of finished
+ *     worker topics from accumulating across restarts (only manual /prune
+ *     removed them before).
+ *  2. AUTO-CLOSE (cfg.autoClose): close the topic of every REMAINING finished
+ *     worker (no age cutoff) — a worker that finished before auto-close
+ *     existed (or while the service was down/restarting) never got its topic
+ *     closed and otherwise sits open forever. The close pass re-reads state
+ *     AFTER the purge pass, so already-purged convs are not selected
+ *     (purgeConv cleared their entries); closing an already-closed topic is a
+ *     no-op, so this is safe to re-run on every restart.
+ * Best-effort — it never fails startup. Returns the number of topics closed
+ * (pass 2); the purge pass counts are logged.
  */
 export async function closeFinishedTopicsAtStartup(o: Orchestrator): Promise<number> {
-  if (!o.h.cfg.autoClose) return 0;
-  try {
-    const items: WorkerConv[] = [];
-    for (const [conv, s] of Object.entries(o.h.st.all())) {
-      if (s.worker) items.push({ conv, status: s.worker.status });
+  let purged = 0;
+  let purgeFailed = 0;
+  const days = o.h.cfg.autoPurgeDays ?? 0;
+  if (days > 0) {
+    try {
+      const now = Date.now();
+      const items: { conv: string; status: string; updatedAt: number }[] = [];
+      for (const [conv, s] of Object.entries(o.h.st.all())) {
+        if (s.worker) items.push({ conv, status: s.worker.status, updatedAt: s.worker.updatedAt });
+      }
+      for (const conv of selectStaleFinishedWorkers(items, now, days * 86_400_000)) {
+        await o.h.tg.deleteForumTopic(conv).catch(() => {});
+        if (await purgeConv(o, conv)) purged++;
+        else purgeFailed++;
+      }
+    } catch (e) {
+      warn("startup auto-purge:", e instanceof Error ? e.message : String(e));
     }
-    const targets = selectFinishedWorkers(items);
-    for (const conv of targets) await o.h.tg.closeForumTopic(conv).catch(() => {});
-    if (targets.length) log(`startup: retroactively closed ${targets.length} finished worker topics`);
-    return targets.length;
-  } catch (e) {
-    warn("startup topic close:", e instanceof Error ? e.message : String(e));
-    return 0;
   }
+  let closed = 0;
+  if (o.h.cfg.autoClose) {
+    try {
+      // Re-read state: convs purged in pass 1 are already gone, so they are
+      // not closed again (their topics were deleted, not closed).
+      const items: WorkerConv[] = [];
+      for (const [conv, s] of Object.entries(o.h.st.all())) {
+        if (s.worker) items.push({ conv, status: s.worker.status });
+      }
+      const targets = selectFinishedWorkers(items);
+      for (const conv of targets) await o.h.tg.closeForumTopic(conv).catch(() => {});
+      closed = targets.length;
+    } catch (e) {
+      warn("startup topic close:", e instanceof Error ? e.message : String(e));
+    }
+  }
+  if (purged || purgeFailed || closed) {
+    log(
+      `startup: auto-purged ${purged} stale finished worker topic(s)${purgeFailed ? ` (${purgeFailed} failed, kept for retry)` : ""}, closed ${closed} finished worker topic(s)`,
+    );
+  }
+  return closed;
 }
 
 /**

@@ -96,6 +96,14 @@ export interface Config {
   /** Close a worker's topic when the worker finishes (the user reopens it by messaging in it). */
   autoClose: boolean;
   /**
+   * At startup, FULLY RETIRE (delete topic + worktree + session + state)
+   * finished workers (done/failed/stopped) untouched for more than this many
+   * days — the /prune policy applied automatically at every boot. `0`
+   * disables the auto-purge (finished topics are then only closed by
+   * autoClose and cleaned up via /prune).
+   */
+  autoPurgeDays: number;
+  /**
    * One-shot maintenance hook: comma-separated `chatId:threadId` topics to
    * delete at startup — for topics the bot has lost track of (no longer in
    * state.json), which the Bot API cannot enumerate (no list-topics call).
@@ -336,6 +344,8 @@ export function loadConfig(root: string): Config {
     worktreeMode: parseWorktreeMode(process.env.OPENCODE_TG_WORKTREE),
     bridgePort: parseIntSetting("OPENCODE_TG_BRIDGE_PORT", 0, 0),
     autoClose: process.env.OPENCODE_TG_AUTO_CLOSE !== "0",
+    // 0 disables the startup auto-purge (min 0, so an explicit 0 is honored).
+    autoPurgeDays: parseIntSetting("OPENCODE_TG_AUTO_PURGE_DAYS", 14, 0),
     orphanTopicDeletes: parseOrphanTopicDeletes(process.env.OPENCODE_TG_DELETE_TOPICS),
     uptimeMonitor: process.env.OPENCODE_TG_UPTIME_MONITOR !== "0",
     uptimeThresholdDays: parseIntSetting("OPENCODE_TG_UPTIME_THRESHOLD_DAYS", 30, 1),
