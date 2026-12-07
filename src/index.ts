@@ -105,6 +105,7 @@ async function main(): Promise<void> {
     office = await startOfficeServer({
       port: cfg.officePort,
       botToken: cfg.telegramToken,
+      botId: me.id,
       allowedUserIds: cfg.allowedUserIds,
       getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot) }),
     });

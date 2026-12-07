@@ -49,7 +49,10 @@ Give the bot a second, visual way to see its work. A Telegram Mini App shows a p
 
 ### R2 Access control
 - R2.1 The Mini App shall send Telegram's signed `initData` with every API request.
-- R2.2 The server shall verify the `initData` signature with the bot token (HMAC-SHA256 as in the Telegram docs), reject data older than 1 hour (`auth_date`), and reject any user id not in `allowedUserIds`.
+- R2.2 The server shall verify the `initData` signature, reject data older than 1 hour (`auth_date`), and reject any user id not in `allowedUserIds`. Two verification paths (Bot API ≥ 7.2 changed the wire format, live-verified 2026-12-07 against a real phone):
+  - **Ed25519 `signature`** (current Telegram clients): initData carries a `signature` param — an Ed25519 signature over `${botId}:WebAppData\n` + the sorted `key=value` pairs (excluding `hash` and `signature`), verified against TELEGRAM's production public key (third-party validation, no bot token). The flat `chat_type`/`chat_instance` params replace the old `chat` JSON; the classic `hash` does not verify over them. The bot id binds the initData to this bot (replay against another bot's app is rejected).
+  - **Classic HMAC** (legacy clients without `signature`): double HMAC-SHA256 with the bot token as in the Telegram docs.
+  Expiry (`auth_date` ≤ 1 h) is enforced on both paths, only after the signature verifies.
 - R2.3 A failed check shall return 401 and shall write an `office_denied` audit line with the reason, never the `initData` itself.
 - R2.4 The server shall bind to `127.0.0.1` only. Public reach is through the tunnel in section 5.
 - R2.5 The API shall be read-only: `GET` only, no endpoint changes state.

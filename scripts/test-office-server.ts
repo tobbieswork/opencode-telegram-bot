@@ -121,6 +121,7 @@ async function main(): Promise<void> {
   const server = await startOfficeServer({
     port: 0, // ephemeral
     botToken: BOT_TOKEN,
+    botId: 123456789,
     allowedUserIds: [ALICE],
     getOfficeState: () => state,
   });

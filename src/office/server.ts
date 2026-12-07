@@ -40,7 +40,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { audit } from "../audit.js";
 import type { ConvKey } from "../conv.js";
@@ -76,8 +76,10 @@ const STUB_HTML = `<!doctype html>
 export interface OfficeServerOptions {
   /** Port to bind on 127.0.0.1 (R2.4). 0 = pick a free one. */
   port: number;
-  /** The bot token the initData is signed with (R2.2). */
+  /** The bot token the initData is signed with (R2.2, legacy HMAC path). */
   botToken: string;
+  /** The bot's numeric id (R2.2, Ed25519 signature path, Bot API ≥ 7.2). */
+  botId: number;
   /** Telegram user ids allowed in (R2.2). Empty = nobody gets in (fail closed). */
   allowedUserIds: readonly number[];
   /**
@@ -160,7 +162,7 @@ async function apiOffice(
 
   // 1. Signature (R2.2). The reason is a fixed string from auth.ts — safe to
   //    audit. Never the initData itself (R2.3).
-  const v = verifyInitData(initData, opts.botToken, Date.now(), MAX_AGE_SEC);
+  const v = verifyInitData(initData, opts.botToken, Date.now(), MAX_AGE_SEC, opts.botId);
   if (!v.ok) {
     audit({ action: "office_denied", chatId: conv, meta: { reason: v.reason } });
     return send(401, JSON.stringify({ error: v.reason }), JSON_CT);
