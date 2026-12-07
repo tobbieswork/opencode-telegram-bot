@@ -9,6 +9,8 @@ import { Bot } from "./bot.js";
 import { log, warn, error } from "./logger.js";
 import { registeredPrefixes } from "./callbacks.js";
 import { configureAudit } from "./audit.js";
+import { startOfficeServer, type OfficeServer } from "./office/server.js";
+import type { ConvKey } from "./conv.js";
 import net from "node:net";
 
 // This machine has no IPv6 route (IPv6 connect → ENETUNREACH). Node's
@@ -21,6 +23,22 @@ import net from "node:net";
 net.setDefaultAutoSelectFamily(false);
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+
+/**
+ * The snapshot's `running` map (spec 5.2): the manager convs with a turn in
+ * flight RIGHT NOW, from the orchestrator's manager-busy bookkeeping. The
+ * orchestrator tracks busy-ness but NOT a turn-start timestamp, so the value
+ * is the conv's last known activity (`lastRelayedTime` — when the previous
+ * assistant reply was relayed), which slightly OVERESTIMATES the running
+ * turn's age on the "Mission" wall screen; Date.now() when unknown.
+ */
+function officeRunning(bot: Bot): Record<ConvKey, number> {
+  const running: Record<ConvKey, number> = {};
+  for (const conv of Object.keys(bot.st.all())) {
+    if (bot.orch.isManagerBusy(conv)) running[conv] = bot.st.peek(conv)?.lastRelayedTime ?? Date.now();
+  }
+  return running;
+}
 
 async function main(): Promise<void> {
   loadDotEnv();
@@ -78,6 +96,22 @@ async function main(): Promise<void> {
   // callback prefix at startup so a missing registration is visible in the
   // journal. A duplicate already threw at module load (both owners named).
   log(`callback registry: ${registeredPrefixes().length} prefixes \u2014 ${registeredPrefixes().join(", ")}`);
+  // Office view (spec O3, R9.1/R9.2): the read-only Mini App server. Started
+  // only when the feature is on AND a port is set; otherwise exactly ONE
+  // config line, no server. The server never sees the token in state — its
+  // data comes from the injected getOfficeState (in-memory only, R8.1).
+  let office: OfficeServer | undefined;
+  if (cfg.office && cfg.officePort > 0) {
+    office = await startOfficeServer({
+      port: cfg.officePort,
+      botToken: cfg.telegramToken,
+      allowedUserIds: cfg.allowedUserIds,
+      getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot) }),
+    });
+  } else {
+    log(`office: disabled (OPENCODE_TG_OFFICE=${cfg.office ? 1 : 0}, OPENCODE_TG_OFFICE_PORT=${cfg.officePort})`);
+  }
+
   // Recover any reply a previous (crashed/restarted) process produced but never
   // relayed. Fire-and-forget so polling starts immediately.
   void bot.recoverOrphanedReplies().catch((e) => warn("reply recovery:", e?.message));
@@ -99,9 +133,10 @@ async function main(): Promise<void> {
     // 1. Stop polling first: unacked updates get redelivered on the next start
     //    instead of being acked by a process that is about to die.
     tg.stop();
-    // 2. No new scheduled work, no new dashboard logins.
+    // 2. No new scheduled work, no new dashboard logins, no office polls.
     bot.stopScheduler();
     bot.stopDashboard();
+    office?.close();
     // 3. Keep the OpenCode service + event stream ALIVE for the drain (no
     //    teardown yet): in-flight turns finish and their terminal events
     //    arrive over the stream; the final send only needs Telegram.
