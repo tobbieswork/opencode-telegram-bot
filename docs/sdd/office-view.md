@@ -1,6 +1,6 @@
 # Spec: Office view (a pixel-art control room Mini App for Manager and worker sessions)
 
-- **Status:** Draft, awaiting review (no code written)
+- **Status:** Done (all tasks O0–O8 complete; see Findings 2026-12-07 (O7/O8))
 - **Date:** 2026-12-07
 - **Scope:** `opencode-telegram-bot`
 - **Format:** goal -> requirements (EARS) -> design -> tasks, human checkpoint after each task
@@ -204,3 +204,18 @@ One-time manual setup the user must do (not code): in BotFather, create the Mini
 - **Direct-link behaviour verified:** tapping a plain HTTPS URL in a Telegram chat opens the in-app browser and loads the page — this validates the R1.2 URL-button path for groups/forums. The `web_app` button path (private chats) can only be tested once the BotFather Mini App exists (task O7).
 - **Phone requirement:** the iPhone must have the Tailscale app connected when opening the room (it was off the tailnet for 4 days before O0). The `/office` command reply (O4) must state this in one line, per section 5.6.
 - **Office URL for the room:** the O7 BotFather Mini App URL will be the Tailscale Serve base of the real server (same tailnet domain, a different path); the hello page is temporary and will be removed when the real server ships (O3+).
+
+### Findings (O7/O8, 2026-12-07)
+
+- **O7:** Mini App registered in BotFather with short name `office` (matches
+  `OFFICE_APP_SLUG`). Web App URL: `https://ubuntu.taile3e331.ts.net`
+  (Tailscale Serve, tailnet-only, root path proxied to the office server).
+  Mock pre-check (`?mock=all`) rendered correctly in the Telegram in-app
+  browser on the user's iPhone — user-confirmed 2026-12-07.
+- **O8:** User guide section 13 (`/office`) + settings table added to
+  `docs/user-guide.md`; quick reference and FAQ updated; spec closed.
+- **Operational note:** between registration and merge, the web app is served
+  statically by the transient unit `office-serve-static` (worktree
+  `src/office/web`, port 8090) so the registered URL is live; after the branch
+  merges, the bot's own office server (O3) takes the same Serve route and the
+  static unit + the temporary `/office-hello/` path are removed.

@@ -226,7 +226,34 @@ Lịch lưu **độc lập** với `/clear`. Tối đa 10 lịch.
 | `/status` | Trạng thái kết nối: phiên bản bot, OpenCode, URL, dir, session, model, variant, mode, agent, busy/idle |
 | `/reboot` | Reboot **máy** — xác nhận 2 nút, đếm ngược ~15 giây; bot tự chạy lại sau (linger). Khi máy chạy liên tục ~30 ngày bot cũng tự nhắc (có nút `🔕 Nhắc lại sau`) |
 
-## 13. Bảng tra nhanh
+## 13. `/office` — Văn phòng ảo (Mini App)
+
+Một "văn phòng" pixel-art: mỗi phiên (Manager + worker) là một bàn làm việc với
+trạng thái hiện trên màn hình, nhân vật BOT đi lại trong hành lang, và các tấm
+màn hình treo tường (AGENTS / MISSION / LAST ERROR). Phòng cập nhật tự động
+mỗi ~3 giây khi app mở.
+
+- **Chat riêng** với bot: gõ `/office` → nút **🏢 Mở văn phòng** (Mini App mở
+  trong trình duyệt tích hợp của Telegram).
+- **Nhóm/forum**: `/office` trả một nút link mở Mini App của chính topic đó.
+- `/office` **không** nằm trong menu autocomplete `/` (cố tình, để menu gọn) —
+  gõ thủ công.
+- Chạm vào một bàn để xem chi tiết + nút **Open topic** (mở thẳng topic của
+  phiên đó).
+- **Yêu cầu:** điện thoại phải đang nối **tailnet** (app Tailscale) — app chỉ
+  phục vụ nội bộ qua Tailscale Serve.
+
+**Cấu hình (trên máy chủ, trong `.env`):**
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `OPENCODE_TG_OFFICE` | tắt | Bật/tắt chức năng (`1` để bật) |
+| `OPENCODE_TG_OFFICE_PORT` | `0` | Port HTTP của office server (bind `127.0.0.1`); `0` = không chạy server |
+| `OPENCODE_TG_OFFICE_URL` | trống | URL công khai (HTTPS, qua Tailscale Serve) — phải khớp URL Mini App đăng trong BotFather |
+
+Sau khi sửa `.env`: `systemctl --user restart opencode-bot`.
+
+## 14. Bảng tra nhanh
 
 **📁 Phiên & thư mục**
 `/new` · `/ls` · `/use <id>` · `/dir [path]` · `/browse [path]`
@@ -238,7 +265,7 @@ Lịch lưu **độc lập** với `/clear`. Tối đa 10 lịch.
 `/spawn <tên> [dir]` · `/board` · `/kill <tên>` · `/stopall` · `/manager on|off` · `/auto on|off` · `/wt` · `/prune [số_ngày]`
 
 **⚙️ Điều khiển**
-`/stop` · `/note [ghi chú]` · `/btw <câu hỏi>` · `/ask [claude|gemini] <câu hỏi>` · `/review [PR|branch|commit]` · `/context` · `/usage` · `/rotation` · `/history` · `/status` · `/reboot` · `/clear` · `/schedule` · `/help`
+`/stop` · `/note [ghi chú]` · `/btw <câu hỏi>` · `/ask [claude|gemini] <câu hỏi>` · `/review [PR|branch|commit]` · `/context` · `/usage` · `/rotation` · `/history` · `/status` · `/reboot` · `/clear` · `/schedule` · `/office` · `/help`
 
 **💡 Mẹo**
 - Gõ `/` để hiện menu · khi bot cần hỏi, chọn đáp án bằng **nút** hoặc tự gõ.
@@ -246,7 +273,7 @@ Lịch lưu **độc lập** với `/clear`. Tối đa 10 lịch.
 - Phiên dài: `/usage` để xem, `/new` → **Clear + giữ ngữ cảnh** để làm mới.
 - Muốn hỏi nhanh mà không bẩn ngữ cảnh manager: `/btw`.
 
-## 14. Yêu cầu máy chủ (DNS)
+## 15. Yêu cầu máy chủ (DNS)
 
 Bot có thể **tự sửa DNS** khi VPN để sót DNS cũ, nhưng để tự sửa đúng thì máy
 chủ nên thoả 3 điều (xem `docs/incidents/2026-12-04-dns-outage.md`):
@@ -263,7 +290,7 @@ chủ nên thoả 3 điều (xem `docs/incidents/2026-12-04-dns-outage.md`):
 Thoả đủ 3 điều thì DNS hỏng do VPN được bot tự khôi phục (restart
 systemd-resolved, hoặc dùng fallback resolver) mà không cần can thiệp thủ công.
 
-## 15. FAQ / sự cố thường gặp
+## 16. FAQ / sự cố thường gặp
 
 - **Bot không trả lời?** — ID Telegram của bạn có trong allowlist
   (`TELEGRAM_ALLOWED_USER_IDS`) không? Tin nhắn có bị bot hiểu là lệnh lạ không
@@ -280,5 +307,8 @@ systemd-resolved, hoặc dùng fallback resolver) mà không cần can thiệp t
   `/prune` để dọn.
 - **Muốn bot dừng reboot tự động** — bấm `🔕 Nhắc lại sau` để hoãn; `/reboot`
   luôn có nút `❌ Huỷ`.
+- **Trang văn phòng không mở?** — điện thoại chưa nối tailnet (mở app
+  Tailscale), hoặc server office chưa chạy (bật `OPENCODE_TG_OFFICE` + restart
+  bot). Nút báo "chức năng đang tắt" nghĩa là config chưa bật.
 - **Tin tiếng Việt trả lời tiếng Anh?** — bot theo ngôn ngữ đầu tin nhắn của
   bạn; cứ gõ tiếp bằng tiếng Việt.
