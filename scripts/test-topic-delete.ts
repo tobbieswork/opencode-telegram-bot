@@ -22,6 +22,7 @@ import { StateManager } from "../src/state.js";
 import { Orchestrator } from "../src/orchestrator.js";
 import { BusyNoteStore } from "../src/notes.js";
 import { Telegram } from "../src/telegram.js";
+import { closeFinishedTopicsAtStartup } from "../src/orchestrator/topics.js";
 
 const pexec = promisify(execFile);
 const git = (cwd: string, args: string[]) => pexec("git", args, { cwd }).then((r) => r.stdout.trim());
@@ -378,8 +379,69 @@ async function main(): Promise<void> {
       check("prune deleted-topic: worktree removed", !existsSync(wtP.root));
     }
 
+    // ── Case 17: startup auto-purge (closeFinishedTopicsAtStartup, pass 1) ──
+    // A STALE finished worker (older than cfg.autoPurgeDays) is fully retired:
+    // topic deleted, worktree removed, session retired, state cleared — while
+    // a FRESH finished worker is only CLOSED (pass 2, autoClose). With
+    // autoPurgeDays=0 the purge pass is off: nothing is purged, closing still
+    // happens. Case 8's leftover (a done worker whose worktree removal failed)
+    // would itself be a stale-purge target — settle it first so the assertions
+    // measure only this case's convs.
+    {
+      const DAY = 86_400_000;
+      await removeWorktree(repo, wt5).catch(() => {});
+      st.clear(conv7);
+      const wtA = await addWorktree(repo, repo, "purge-stale");
+      const wtB = await addWorktree(repo, repo, "purge-fresh");
+      const convA = "1:300"; // stale: done 20 days ago (cutoff 14d)
+      const convB = "1:301"; // fresh: failed 2 days ago
+      st.set(convA, {
+        sessionID: "ses_stale",
+        worker: { name: "purge-stale", status: "done", spawnedBy: "user", repoRoot: repo, worktree: wtA, createdAt: 0, updatedAt: Date.now() - 20 * DAY },
+      });
+      st.set(convB, {
+        sessionID: "ses_fresh",
+        worker: { name: "purge-fresh", status: "failed", spawnedBy: "user", repoRoot: repo, worktree: wtB, createdAt: 0, updatedAt: Date.now() - 2 * DAY },
+      });
+      const mkOrch = (cfg: any, t: { deleted: string[]; closed: string[]; sessions: string[]; removes: { n: number } }) =>
+        new Orchestrator({
+          tg: {
+            deleteForumTopic: async (conv: string) => { t.deleted.push(String(conv)); },
+            closeForumTopic: async (conv: string) => { t.closed.push(String(conv)); },
+          },
+          oc: { removeSession: async (id: string) => { t.sessions.push(id); } },
+          st, cfg, busyNotes: new BusyNoteStore(), sendHtml: async () => {},
+          applyModelAndVariant: async () => {}, startTyping: () => {},
+          removeWorktree: async (root: string, wt: any) => { t.removes.n++; return removeWorktree(root, wt); },
+        } as any);
+
+      // days=14 → the stale worker is purged, the fresh one only closed.
+      const t1 = { deleted: [] as string[], closed: [] as string[], sessions: [] as string[], removes: { n: 0 } };
+      const closedCount = await closeFinishedTopicsAtStartup(mkOrch({ autoClose: true, autoPurgeDays: 14 }, t1));
+      check("auto-purge: stale topic DELETED (not just closed)", t1.deleted.includes(convA) && !t1.closed.includes(convA), JSON.stringify(t1));
+      check("auto-purge: stale worktree removed", !existsSync(wtA.root));
+      check("auto-purge: stale session retired", t1.sessions.includes("ses_stale"));
+      check("auto-purge: stale state cleared", st.peek(convA) === undefined);
+      check("auto-purge: exactly ONE real purge (removeWorktree called once)", t1.removes.n === 1, `removes=${t1.removes.n}`);
+      check("auto-purge: fresh worker NOT purged (state + worktree kept)", st.peek(convB)?.worker?.status === "failed" && existsSync(wtB.root));
+      check("auto-purge: fresh session NOT retired", !t1.sessions.includes("ses_fresh"));
+      check("auto-purge: fresh topic CLOSED (not deleted)", t1.closed.includes(convB) && !t1.deleted.includes(convB), JSON.stringify(t1));
+      check("auto-purge: returns the closed count (1)", closedCount === 1, String(closedCount));
+
+      // days=0 → purge pass disabled; the remaining finished worker is only closed.
+      const t2 = { deleted: [] as string[], closed: [] as string[], sessions: [] as string[], removes: { n: 0 } };
+      const closedCount2 = await closeFinishedTopicsAtStartup(mkOrch({ autoClose: true, autoPurgeDays: 0 }, t2));
+      check("auto-purge days=0: nothing purged (state + worktree kept)", st.peek(convB)?.worker?.status === "failed" && existsSync(wtB.root));
+      check("auto-purge days=0: no topic deleted, no purge attempted", t2.deleted.length === 0 && t2.removes.n === 0, JSON.stringify(t2));
+      check("auto-purge days=0: fresh topic still closed (close pass intact)", t2.closed.includes(convB), JSON.stringify(t2));
+      check("auto-purge days=0: returns the closed count (1)", closedCount2 === 1, String(closedCount2));
+
+      await removeWorktree(repo, wtB).catch(() => {});
+      st.clear(convB);
+    }
+
     // tidy up leftover worktrees (the repo is deleted wholesale next)
-    for (const wt of [wt3, wt5]) await removeWorktree(repo, wt).catch(() => {});
+    for (const wt of [wt3]) await removeWorktree(repo, wt).catch(() => {});
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
