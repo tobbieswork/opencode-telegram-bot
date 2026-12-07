@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Office</title>
+<style>
+  /* R7.3: bundled pixel font (Press Start 2P, OFL-1.1) — font-src 'self'. */
+  @font-face {
+    font-family: 'Press Start 2P';
+    font-style: normal;
+    font-weight: 400;
+    src: url('fonts/PressStart2P-Regular.woff2') format('woff2');
+    font-display: swap;
+  }
+  /* R7.2: Telegram theme only styles the page FRAME; the room canvas has
+     its own fixed dark palette. */
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--tg-theme-bg-color, #0b0e14);
+  }
+  body { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  /* 384:256 letterboxed to the viewport; crisp at 360px wide, scales up on
+     desktop (R7.1/R7.4). */
+  #room {
+    display: block;
+    width: min(100vw, 150vh);
+    aspect-ratio: 384 / 256;
+    image-rendering: crisp-edges;
+    image-rendering: pixelated;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  @supports (width: 1dvh) { #room { width: min(100vw, 150dvh); } }
+  #offline {
+    position: fixed; top: 8px; right: 8px; z-index: 20;
+    padding: 3px 8px; border-radius: 6px;
+    background: #3a1216; color: #ff9c9c; border: 1px solid #6e2a2e;
+    font: 600 11px/1.4 system-ui, sans-serif; letter-spacing: 0.06em;
+  }
+  #panel {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 10;
+    width: min(92vw, 400px);
+    background: rgba(10, 14, 22, 0.96);
+    border: 1px solid #2f3a57; border-radius: 10px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    padding: 10px 12px 12px;
+    color: #dfe7ff;
+    font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  }
+  #panel .p-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #p-name { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+  #p-close {
+    border: 0; background: transparent; color: #8fa0c7; cursor: pointer;
+    font-size: 18px; line-height: 1; padding: 2px 6px; border-radius: 6px;
+  }
+  #p-close:hover { background: #1d2537; color: #dfe7ff; }
+  #p-status { margin-top: 2px; font-weight: 600; font-size: 12px; letter-spacing: 0.04em; }
+  #p-status[data-status="idle"] { color: #8fa0c7; }
+  #p-status[data-status="running"] { color: #35d463; }
+  #p-status[data-status="waiting"] { color: #ffb020; }
+  #p-status[data-status="done"] { color: #35d463; }
+  #p-status[data-status="failed"] { color: #ff5c5c; }
+  #p-status[data-status="stopped"] { color: #8fa0c7; }
+  #panel dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 8px 0 0; }
+  #panel dt { color: #8fa0c7; }
+  #panel dd { margin: 0; overflow-wrap: anywhere; }
+  #p-open {
+    margin-top: 10px; width: 100%; padding: 7px 10px;
+    border: 1px solid #2f3a57; border-radius: 8px;
+    background: #1d2537; color: #dfe7ff;
+    font: 600 13px/1.2 system-ui, sans-serif; cursor: pointer;
+  }
+  #p-open:hover:not(:disabled) { background: #27324e; }
+  #p-open:disabled { opacity: 0.55; cursor: default; }
+</style>
+</head>
+<body>
+<canvas id="room" width="384" height="256" role="img"
+  aria-label="Phòng điều hành — office control room"></canvas>
+<div id="offline" hidden></div>
+<aside id="panel" hidden>
+  <div class="p-head">
+    <span id="p-name"></span>
+    <button id="p-close" type="button" aria-label="Close">&times;</button>
+  </div>
+  <div id="p-status"></div>
+  <dl>
+    <dt id="l-task">Task</dt><dd id="p-task"></dd>
+    <dt id="l-updated">Updated</dt><dd id="p-updated"></dd>
+    <dt id="l-result">Result</dt><dd id="p-result"></dd>
+  </dl>
+  <button id="p-open" type="button"></button>
+</aside>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="sprites.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
