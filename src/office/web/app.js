@@ -14,6 +14,7 @@
  * (R8.3). /api/office is the ONLY fetch in this app.
  *
  * Mock mode (desktop screenshot review): ?mock=all | ?mock=manager-only |
+ * ?mock=mission |
  * ?mock=idle,running,waiting,done,failed,stopped — built-in fixture, no
  * network. See the clearly-marked block below; it is unreachable from the
  * real data path (which only runs when ?mock= is absent).
@@ -128,6 +129,119 @@ function effNow() {
   return state.clock.server + (Date.now() - state.clock.client);
 }
 
+/* ============================ BOT character (R5) ============================
+ * Client-only walk state — intentionally NOT in the snapshot, so it survives
+ * polls naturally. No desk running/waiting -> the BOT wanders between
+ * corridor waypoints (open floor between/around the 2x4 grid); any desk
+ * running/waiting -> it parks at the coffee machine and resumes from there.
+ * Path = BFS over the waypoint graph (axis-aligned legs only, so it never
+ * crosses a desk); isFreeFloor() is the backstop (R5.1). */
+const BOT_HOME = SPRITES.COFFEE_POS; /* feet at the coffee machine */
+const WAYPOINTS = [
+  /* back corridor: in front of the wall, behind row 0 (feet y=80) */
+  [31, 80], [96, 80], [192, 80], [288, 80], [360, 80],
+  /* middle corridor: between the rows (feet y=156) */
+  [24, 156], [96, 156], [192, 156], [288, 156], [360, 156],
+  /* front corridor: in front of row 1 (feet y=232) */
+  [24, 232], [96, 232], [192, 232], [288, 232],
+];
+const WAY_EDGES = [
+  [0, 1], [1, 2], [2, 3], [3, 4],   /* back corridor */
+  [5, 6], [6, 7], [7, 8], [8, 9],   /* middle corridor */
+  [10, 11], [11, 12], [12, 13],     /* front corridor */
+  [1, 6], [2, 7], [3, 8],           /* verticals in the gaps between desks */
+  [6, 11], [7, 12], [8, 13],        /* verticals in the gaps between desks */
+];
+const wayAdj = WAYPOINTS.map(() => []);
+for (const [a, b] of WAY_EDGES) { wayAdj[a].push(b); wayAdj[b].push(a); }
+
+const bot = {
+  x: BOT_HOME.x, y: BOT_HOME.y,
+  mode: "coffee", /* "walk" | "coffee" */
+  frame: 0,       /* 0/1 walk-cycle frame */
+  stepMs: 0,      /* 400ms step accumulator */
+  path: [],       /* remaining waypoints of the current path */
+};
+
+function wpIndex(x, y) {
+  for (let i = 0; i < WAYPOINTS.length; i++)
+    if (WAYPOINTS[i][0] === x && WAYPOINTS[i][1] === y) return i;
+  return -1;
+}
+function nearestWaypoint() {
+  let best = 0, bd = Infinity;
+  WAYPOINTS.forEach((p, i) => {
+    const d = Math.abs(p[0] - bot.x) + Math.abs(p[1] - bot.y);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+function findPath(from, to) {
+  /* BFS over the tiny fixed graph; returns the waypoint list incl. both ends. */
+  const prev = new Array(WAYPOINTS.length).fill(-1);
+  const seen = new Array(WAYPOINTS.length).fill(false);
+  const q = [from];
+  seen[from] = true;
+  while (q.length) {
+    const cur = q.shift();
+    if (cur === to) break;
+    for (const nx of wayAdj[cur]) {
+      if (!seen[nx]) { seen[nx] = true; prev[nx] = cur; q.push(nx); }
+    }
+  }
+  if (!seen[to]) return [];
+  const path = [];
+  for (let c = to; c !== -1; c = prev[c]) path.push(WAYPOINTS[c]);
+  path.reverse();
+  return path;
+}
+/* Backstop (R5.1): the BOT's body box must never intersect a desk rect. */
+function isFreeFloor(x, y) {
+  const l = x - 4, r = x + 3, tp = y - 16, b = y;
+  if (l < 0 || r >= SPRITES.W || tp < 0 || b >= SPRITES.H) return false;
+  for (const d of SPRITES.DESK_RECTS) {
+    if (l < d.x + d.w && r > d.x && tp < d.y + d.h && b > d.y) return false;
+  }
+  return true;
+}
+function pickNewTarget() {
+  const here = wpIndex(bot.x, bot.y);
+  const from = here >= 0 ? here : nearestWaypoint();
+  /* prefer targets >= 60px away so it never ping-pongs across one gap */
+  let options = WAYPOINTS.map((_, i) => i)
+    .filter((i) => i !== from)
+    .filter((i) => Math.abs(WAYPOINTS[i][0] - WAYPOINTS[from][0]) +
+                   Math.abs(WAYPOINTS[i][1] - WAYPOINTS[from][1]) >= 60);
+  if (!options.length) options = WAYPOINTS.map((_, i) => i).filter((i) => i !== from);
+  const to = options[Math.floor(Math.random() * options.length)];
+  bot.path = findPath(from, to).slice(1); /* drop the start */
+}
+function updateBot(dt, parked) {
+  /* R5.2 / R5.3: parked, or reduce motion = one static pose at the machine. */
+  if (state.reduceMotion || parked) {
+    bot.x = BOT_HOME.x; bot.y = BOT_HOME.y;
+    bot.mode = "coffee"; bot.frame = 0; bot.stepMs = 0; bot.path = [];
+    return;
+  }
+  /* R5.1: free -> walk corridor waypoints, one step each 400 ms. */
+  bot.mode = "walk";
+  bot.stepMs += dt;
+  while (bot.stepMs >= 400) { bot.stepMs -= 400; bot.frame ^= 1; }
+  if (!bot.path.length) pickNewTarget();
+  /* 1-2 px per frame along the current axis-aligned leg */
+  let left = (bot.frame | 0) === 1 ? 2 : 1;
+  while (left-- > 0) {
+    if (!bot.path.length) break;
+    const [tx, ty] = bot.path[0];
+    const sx = tx - bot.x, sy = ty - bot.y;
+    if (!sx && !sy) { bot.path.shift(); continue; }
+    const nx = bot.x + (sx ? (sx > 0 ? 1 : -1) : 0);
+    const ny = bot.y + (!sx && sy ? (sy > 0 ? 1 : -1) : 0);
+    if (!isFreeFloor(nx, ny)) { bot.path = []; break; } /* backstop */
+    bot.x = nx; bot.y = ny;
+  }
+}
+
 /* ============================ MOCK MODE — dev only, no network ============================
  * Fixture for desktop screenshot review (O5 done-when). Enabled ONLY by the
  * ?mock= URL param; the real polling path below never touches this block.
@@ -160,12 +274,15 @@ function buildMockSnapshot(mode) {
   });
   const mgr = {
     id: "manager", kind: "manager", name: "Manager",
-    status: mode === "all" ? "running" : "idle",
+    status: mode === "all" || mode === "mission" ? "running" : "idle",
     updatedAt: now - 60e3,
   };
   let desks, more;
   if (mode === "manager-only") {
     desks = [mgr]; more = 0;
+  } else if (mode === "mission") {
+    desks = [mgr, worker(0, "idle"), worker(1, "idle"), worker(2, "idle")];
+    more = 0;
   } else if (mode === "all") {
     desks = [mgr, ...["running", "waiting", "done", "failed", "stopped", "idle", "idle"]
       .map((s, i) => worker(i, s))];
@@ -184,7 +301,7 @@ function buildMockSnapshot(mode) {
     wall: {
       agentsOn: desks.length,
       agentsRunning: running,
-      missionSince: mgr.status === "running" ? now - 180e3 : null,
+      missionSince: mgr.status === "running" ? now - 750e3 : null,
       lastError: failed ? failed.name : null,
     },
     desks,
@@ -394,9 +511,11 @@ const FRAME_MS = 1000 / 8;
 function frame(ts) {
   requestAnimationFrame(frame);
   if (ts - lastDraw < FRAME_MS) return;
+  const dt = Math.min(250, ts - lastDraw);
   lastDraw = ts;
+  const snap = state.snapshot;
   const deskAt = new Array(8).fill(null);
-  if (state.snapshot) {
+  if (snap) {
     const bySlot = new Map();
     for (const [id, slot] of state.slotAssign) if (slot < 8) bySlot.set(slot, id);
     for (const [slot, id] of bySlot) {
@@ -407,15 +526,29 @@ function frame(ts) {
       deskAt[slot] = d;
     }
   }
+  /* R5.2: parked when ANY desk is running or waiting; bot.busy additionally
+   * catches running desks hidden behind the 8-desk display cap. */
+  const parked = !!snap && (snap.bot.busy ||
+    snap.desks.some((d) => d.status === "running" || d.status === "waiting"));
+  updateBot(dt, parked);
   SPRITES.drawRoom(ctx, {
     t: ts,
     reduce: state.reduceMotion,
     fontReady: state.fontReady,
     deskAt,
-    more: (state.snapshot && state.snapshot.more) || 0,
+    more: (snap && snap.more) || 0,
+    /* R6.1: real wall values; now is extrapolated so MISSION ticks between
+     * polls (same trick as the detail panel's "2m ago"). */
+    wall: snap ? {
+      agentsOn: snap.wall.agentsOn, agentsRunning: snap.wall.agentsRunning,
+      missionSince: snap.wall.missionSince, lastError: snap.wall.lastError,
+      now: effNow(),
+    } : null,
+    bot,
   });
   if (state.panelDeskId) refreshPanelTimes();
 }
+
 
 /* ============================ go ============================ */
 $("l-task").textContent = L.task;

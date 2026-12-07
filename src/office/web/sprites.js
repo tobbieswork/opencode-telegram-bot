@@ -20,7 +20,7 @@
  *             still loading.
  *
  * Layout (internal resolution 384x256, spec R7.1/R7.4):
- *   wall y 0..75 (3 wall screens + coffee machine prop)
+ *   wall y 0..75 (6 wall screens: 3 real R6.1 + 3 decorative, + coffee prop)
  *   floor y 76..255, checker tiles
  *   8 desk slots, 2 rows of 4 (spec decision 8): back row y0=88, front y0=164
  *   "+N MORE" placard: bottom-right floor corner (R3.4)
@@ -101,6 +101,13 @@
     x: SLOT_X(i) + 2, y: SLOT_Y(i) - 4, w: 76, h: 54,
   }));
 
+  /* R5.1: desk rectangles the BOT must never cross — the hit rects ARE the
+   * desk footprint for collision (exported for the walk logic in app.js). */
+  const DESK_RECTS = SLOT_HITS;
+  /* R5.2/R5.3: the BOT's parked feet position, at the coffee machine
+   * (wall-mounted above the left of the back row). Also a walk waypoint. */
+  const COFFEE_POS = { x: 31, y: 80 };
+
   /* ---- tiny helpers ---- */
   function px(ctx, x, y, w, h, color) {
     ctx.fillStyle = color;
@@ -177,42 +184,91 @@
     px(ctx, 0, WALL_H, W, 1, PALETTE.floorLine);
   }
 
+  /* ---- wall screens (R6) ----
+   * Three screens carry REAL values from the snapshot (R6.1, wired by O6):
+   * AGENTS / MISSION / LAST ERROR. VOYAGER / ISS / COMMS stay decorative
+   * (R6.2): fixed in-world names, fixed fake loops — they must never look
+   * like real bot data (R6.3: no tokens, chat ids or file paths in them).
+   * x/w are the INNER rect; the frame is drawn 2px outside it. All text is
+   * the 3x5 bitmap (legible at 1x on the 384px wall). */
   const WALL_SCREENS = [
-    { x: 96, label: "VOYAGER", tint: "#12351f", fg: "#3fae67", fgDim: "#1d6b3a" },
-    { x: 176, label: "ISS", tint: "#101f38", fg: "#5c8ce0", fgDim: "#2f4c85" },
-    { x: 256, label: "COMMS", tint: "#2e2410", fg: "#d9a13c", fgDim: "#8a6a25" },
+    { x: 48,  w: 56, label: "AGENTS",     real: "agents",  tint: "#0f2430", fg: "#5cd6e8", fgDim: "#2a7d92" },
+    { x: 113, w: 56, label: "MISSION",    real: "mission", tint: "#12351f", fg: "#3fae67", fgDim: "#1d6b3a" },
+    { x: 178, w: 56, label: "LAST ERROR", real: "lasterr", tint: "#2e1512", fg: "#d66a5a", fgDim: "#8a3a30" },
+    { x: 243, w: 40, label: "VOYAGER",    tint: "#12351f", fg: "#3fae67", fgDim: "#1d6b3a" },
+    { x: 292, w: 40, label: "ISS",        tint: "#101f38", fg: "#5c8ce0", fgDim: "#2f4c85" },
+    { x: 341, w: 40, label: "COMMS",      tint: "#2e2410", fg: "#d9a13c", fgDim: "#8a6a25" },
   ];
 
-  function drawWall(ctx, t, reduce) {
+  /* R6.1 MISSION: "12M 30S" / "1H 05M", or IDLE. Ticks between polls from
+   * the extrapolated now (same trick as the detail panel's "2m ago"). */
+  function missionLabel(wall) {
+    const ms = Math.max(0, (wall.now || 0) - wall.missionSince);
+    const m = Math.floor(ms / 60000);
+    if (m >= 60) return Math.floor(m / 60) + "H " + String(m % 60).padStart(2, "0") + "M";
+    return m + "M " + String(Math.floor(ms / 1000) % 60).padStart(2, "0") + "S";
+  }
+
+  /* R6.1 LAST ERROR: at most 2 lines of maxChars (the server already cut +
+   * redacted the value; nothing else from the snapshot is echoed). */
+  function wrapWallText(text, maxChars) {
+    const s = String(text).toUpperCase();
+    if (s.length <= maxChars) return [s];
+    if (s.length <= maxChars * 2) return [s.slice(0, maxChars), s.slice(maxChars)];
+    return [s.slice(0, maxChars), s.slice(maxChars, maxChars * 2 - 1) + "."];
+  }
+
+  /* Centre-aligned 3x5 bitmap body lines: two lines at y 24/32, one at 29. */
+  function drawScreenLines(ctx, x0, iw, lines, color) {
+    const y0 = lines.length > 1 ? 24 : 29;
+    for (let i = 0; i < lines.length; i++) {
+      const ln = String(lines[i]);
+      const w = Math.max(0, ln.length * 4 - 1);
+      drawBitmapText(ctx, ln, x0 + ((iw - w) >> 1), y0 + i * 8, color, 1);
+    }
+  }
+
+  function drawWall(ctx, t, reduce, wall) {
     px(ctx, 0, 0, W, WALL_H, PALETTE.wall);
     px(ctx, 0, 0, W, 2, PALETTE.wallTrim);
     px(ctx, 0, WALL_H - 4, W, 4, PALETTE.base);
     for (let x = 64; x < W; x += 64) px(ctx, x, 2, 1, WALL_H - 6, PALETTE.wallTrim);
 
-    /* Wall screens (R6.2): in-world names + clearly-fake loops only —
-     * never anything that looks like real bot data.
-     * O6 will wire the R6.1 real values (Agents / Mission / Last error) here. */
+    /* Wall screens: 3 real (R6.1) + 3 decorative fake loops (R6.2). */
     for (const s of WALL_SCREENS) {
-      px(ctx, s.x - 2, 10, 68, 44, PALETTE.frameDim);
-      px(ctx, s.x, 12, 64, 40, s.tint);
-      drawText(ctx, s.label, s.x + 32, 15, s.fg, true, "center");
-      if (s.label === "VOYAGER") {
+      const x0 = s.x, iw = s.w;
+      px(ctx, x0 - 2, 10, iw + 4, 44, PALETTE.frameDim);
+      px(ctx, x0, 12, iw, 40, s.tint);
+      const lw = Math.max(0, s.label.length * 4 - 1);
+      drawBitmapText(ctx, s.label, x0 + ((iw - lw) >> 1), 14, s.fg, 1);
+      px(ctx, x0 + 4, 21, iw - 8, 1, s.fgDim);
+      if (s.real === "agents") {
+        const c = wall && wall.agentsRunning > 0 ? s.fg : s.fgDim;
+        drawScreenLines(ctx, x0, iw, wall
+          ? [wall.agentsOn + " ON", wall.agentsRunning + " RUNNING"] : ["..."], c);
+      } else if (s.real === "mission") {
+        const c = wall && wall.missionSince ? s.fg : s.fgDim;
+        drawScreenLines(ctx, x0, iw, [wall
+          ? (wall.missionSince ? missionLabel(wall) : "IDLE") : "..."], c);
+      } else if (s.real === "lasterr") {
+        const c = wall && wall.lastError ? s.fg : s.fgDim;
+        drawScreenLines(ctx, x0, iw, wall && wall.lastError
+          ? wrapWallText(wall.lastError, 14) : [wall ? "NONE" : "..."], c);
+      } else if (s.label === "VOYAGER") {
         for (let i = 0; i < 3; i++) {
           if (reduce || ((t / 400 | 0) + i) % 3 !== 0) {
-            px(ctx, s.x + 12 + i * 18, 26, 2, 2, s.fg);
+            px(ctx, x0 + 6 + i * 9, 26, 2, 2, s.fg);
           }
         }
-        const off = reduce ? 8 : (t / 50 | 0) % 20;
-        px(ctx, s.x + 4, 36 + off, 56, 1, s.fgDim);
+        px(ctx, x0 + 4 + (reduce ? 7 : (t / 80 | 0) % 15), 36, 14, 1, s.fgDim);
       } else if (s.label === "ISS") {
-        px(ctx, s.x + 30, 32, 4, 4, s.fg);
         const a = (reduce ? 90 : (t / 600 | 0) * 6) * (Math.PI / 180);
-        px(ctx, s.x + 32 + Math.round(20 * Math.sin(a)), 34 + Math.round(7 * Math.cos(a)), 2, 2, s.fg);
-        px(ctx, s.x + 32 + Math.round(-20 * Math.sin(a)), 34 + Math.round(-7 * Math.cos(a)), 2, 2, s.fgDim);
+        px(ctx, x0 + 17 + Math.round(13 * Math.sin(a)), 34 + Math.round(6 * Math.cos(a)), 2, 2, s.fg);
+        px(ctx, x0 + 17 + Math.round(-13 * Math.sin(a)), 34 + Math.round(-6 * Math.cos(a)), 2, 2, s.fgDim);
       } else { /* COMMS */
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 4; i++) {
           const hgt = reduce ? 6 : 3 + ((t / 200 | 0) + i * 2) % 10;
-          px(ctx, s.x + 8 + i * 9, 48 - hgt, 4, hgt, i % 2 ? s.fg : s.fgDim);
+          px(ctx, x0 + 4 + i * 8, 46 - hgt, 5, hgt, i % 2 ? s.fg : s.fgDim);
         }
       }
     }
@@ -395,23 +451,80 @@
     drawText(ctx, "+" + n + " MORE", 348, 237, PALETTE.amber, true, "center");
   }
 
-  /* ---- the whole room, one pass per frame (5.4: 8 fps, throttled in app) ---- */
+  /* ---- BOT character (R5): a little robot, same 1px fillRect style ----
+   * (x, y) = feet anchor (bottom-centre), body box 8x17 (x-4..x+3, y-16..y).
+   * mode "walk": 2-frame leg cycle driven by the 400ms step timer in app.js.
+   * mode "coffee": parked at the machine holding a cup (R5.2; and the ONLY
+   * pose under reduce motion, R5.3 — the BOT carries no status). */
+  const BOT_COLORS = {
+    body: "#b7c6e2", shade: "#7d8ca3", visor: "#1a2233",
+    eye: "#7ded9d", tip: "#ffd76a",
+  };
+  function drawBot(ctx, bot, t, reduce) {
+    const x = bot.x | 0, y = bot.y | 0;
+    const walking = bot.mode === "walk" && !reduce;
+    const f = walking ? (bot.frame | 0) : 0;
+    /* legs (2x3 each); the walk frame lifts one foot 1px */
+    px(ctx, x - 3, y - 3 - (walking && f === 1 ? 1 : 0), 2, 3, BOT_COLORS.shade);
+    px(ctx, x + 1, y - 3 - (walking && f === 0 ? 1 : 0), 2, 3, BOT_COLORS.shade);
+    /* body + chest light */
+    px(ctx, x - 4, y - 9, 8, 6, BOT_COLORS.body);
+    px(ctx, x - 4, y - 4, 8, 1, BOT_COLORS.shade);
+    px(ctx, x - 1, y - 8, 2, 2, BOT_COLORS.eye);
+    /* arms: both down while walking, right arm raised with a cup parked */
+    px(ctx, x - 5, y - 8, 1, 3, BOT_COLORS.shade);
+    if (bot.mode === "coffee") {
+      px(ctx, x + 4, y - 10, 1, 2, BOT_COLORS.shade);
+      px(ctx, x + 3, y - 12, 3, 3, PALETTE.cup);
+      px(ctx, x + 4, y - 12, 1, 1, "#4a2f1d");
+      if (!reduce) px(ctx, x + 4, y - 14 - ((t / 400 | 0) % 2), 1, 1, "#7c8aa5");
+    } else {
+      px(ctx, x + 4, y - 8, 1, 3, BOT_COLORS.shade);
+    }
+    /* head + visor + eyes (occasional blink) */
+    px(ctx, x - 3, y - 13, 6, 4, BOT_COLORS.body);
+    px(ctx, x - 3, y - 12, 6, 2, BOT_COLORS.visor);
+    if (reduce || (t % 4200) > 150) {
+      px(ctx, x - 2, y - 12, 1, 1, BOT_COLORS.eye);
+      px(ctx, x + 1, y - 12, 1, 1, BOT_COLORS.eye);
+    }
+    /* antenna with a blinking tip */
+    px(ctx, x, y - 15, 1, 2, BOT_COLORS.shade);
+    if (reduce || ((t / 500 | 0) % 2) === 0) px(ctx, x, y - 16, 1, 1, BOT_COLORS.tip);
+  }
+
+  /* ---- the whole room, one pass per frame (5.4: 8 fps, throttled in app) ----
+   * view: { t, reduce, fontReady, deskAt[8], more, wall, bot }
+   *   wall (R6.1): { agentsOn, agentsRunning, missionSince, lastError, now }
+   *   bot  (R5):   { x, y, frame, mode } — feet anchor, cycle frame, mode.
+   * The BOT is drawn in its corridor band so it is occluded correctly:
+   * 0 = behind the back row (incl. the coffee pose), 1 = between the rows,
+   * 2 = in front of the front row (waypoints only land on y 80/156/232). */
   function drawRoom(ctx, view) {
-    const { t, reduce, deskAt, more } = view;
+    const { t, reduce, deskAt, more, wall, bot } = view;
     setFontReady(view.fontReady);
     px(ctx, 0, 0, W, H, PALETTE.roomBg);
     drawFloor(ctx);
-    drawWall(ctx, t, reduce);
-    for (let i = 0; i < 8; i++) {
+    drawWall(ctx, t, reduce, wall);
+    const band = bot ? (bot.y < 120 ? 0 : bot.y < 200 ? 1 : 2) : -1;
+    if (band === 0) drawBot(ctx, bot, t, reduce);
+    for (let i = 0; i < 4; i++) {
       if (deskAt[i]) drawDesk(ctx, i, deskAt[i], t, reduce);
       else drawEmptyDesk(ctx, i);
     }
+    if (band === 1) drawBot(ctx, bot, t, reduce);
+    for (let i = 4; i < 8; i++) {
+      if (deskAt[i]) drawDesk(ctx, i, deskAt[i], t, reduce);
+      else drawEmptyDesk(ctx, i);
+    }
+    if (band === 2) drawBot(ctx, bot, t, reduce);
     if (more > 0) drawMoreTile(ctx, more);
   }
 
   global.OfficeSprites = {
     W, H, WALL_H,
     PALETTE, COLORS, SLOT_HITS, FONT3X5,
+    DESK_RECTS, COFFEE_POS,
     deskColors,
     drawRoom,
     drawBitmapText,
