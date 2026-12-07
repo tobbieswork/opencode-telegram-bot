@@ -41,3 +41,22 @@ export function selectFinishedWorkers(items: WorkerConv[]): string[] {
   const finished = new Set(["done", "failed", "stopped"]);
   return items.filter((it) => finished.has(it.status)).map((it) => it.conv);
 }
+
+/**
+ * Worker topics eligible for the STARTUP AUTO-PURGE: FINISHED
+ * (done/failed/stopped) and untouched for strictly longer than `daysMs` —
+ * the /prune age policy applied at startup to fully retire stale workers.
+ * A finished worker with no recorded `updatedAt` is treated as ancient (0)
+ * and therefore selected. Busy workers (running/waiting) and idle ones are
+ * never selected, no matter how old. Pure — no clock or state inside, so the
+ * policy is unit-testable.
+ */
+export function selectStaleFinishedWorkers(
+  items: { conv: string; status: string; updatedAt: number }[],
+  nowMs: number,
+  daysMs: number,
+): string[] {
+  const cutoff = nowMs - daysMs;
+  const finished = new Set(["done", "failed", "stopped"]);
+  return items.filter((it) => finished.has(it.status) && (it.updatedAt ?? 0) < cutoff).map((it) => it.conv);
+}

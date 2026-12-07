@@ -273,5 +273,19 @@ delete process.env.OPENCODE_TG_TIMEZONE;
   for (const k of ["OPENCODE_TG_WATCH", "OPENCODE_TG_STREAM", "OPENCODE_TG_WATCH_INTERVAL_MS", "OPENCODE_TG_WATCH_MAX_MIN"]) delete process.env[k];
 }
 
+// Startup auto-purge: OPENCODE_TG_AUTO_PURGE_DAYS — default 14; an explicit
+// 0 is honored (it disables the feature), NaN / below-min fall back to default.
+delete process.env.OPENCODE_TG_AUTO_PURGE_DAYS;
+check("autoPurgeDays default 14", loadConfig(process.cwd()).autoPurgeDays === 14, String(loadConfig(process.cwd()).autoPurgeDays));
+process.env.OPENCODE_TG_AUTO_PURGE_DAYS = "0";
+check("autoPurgeDays 0 honored (disabled)", loadConfig(process.cwd()).autoPurgeDays === 0, String(loadConfig(process.cwd()).autoPurgeDays));
+process.env.OPENCODE_TG_AUTO_PURGE_DAYS = "30";
+check("autoPurgeDays valid respected (30)", loadConfig(process.cwd()).autoPurgeDays === 30, String(loadConfig(process.cwd()).autoPurgeDays));
+process.env.OPENCODE_TG_AUTO_PURGE_DAYS = "abc";
+check("autoPurgeDays NaN → default 14", loadConfig(process.cwd()).autoPurgeDays === 14, String(loadConfig(process.cwd()).autoPurgeDays));
+process.env.OPENCODE_TG_AUTO_PURGE_DAYS = "-3";
+check("autoPurgeDays negative → default 14", loadConfig(process.cwd()).autoPurgeDays === 14, String(loadConfig(process.cwd()).autoPurgeDays));
+delete process.env.OPENCODE_TG_AUTO_PURGE_DAYS;
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
