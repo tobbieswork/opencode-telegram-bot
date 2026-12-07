@@ -281,6 +281,22 @@ export interface Config {
   rotationMinIntervalMs: number;
   /** Manager rotation (M3): don't re-offer the confirm more often than this, ms. */
   rotationConfirmRepromptMs: number;
+  /**
+   * Office view (spec O3, R9.1): master switch for the read-only Mini App
+   * server. Default OFF — only an explicit "1"/"true" enables it.
+   */
+  office: boolean;
+  /**
+   * Office view (R9.1): port of the office HTTP server (127.0.0.1). 0 = the
+   * feature stays inactive even when `office` is on (R9.2: no server started).
+   */
+  officePort: number;
+  /**
+   * Office view (R9.1): public HTTPS base URL of the server (no trailing
+   * slash). Only the /office command uses it (task O4); the server itself
+   * never needs it.
+   */
+  officeUrl: string;
 }
 
 export function loadConfig(root: string): Config {
@@ -420,6 +436,11 @@ export function loadConfig(root: string): Config {
     rotationConfirmFloorK: parseIntSetting("OPENCODE_TG_ROTATION_CONFIRM_FLOOR_K", 90, 1),
     rotationMinIntervalMs: parseIntSetting("OPENCODE_TG_ROTATION_MIN_INTERVAL_H", 24, 1) * 3600_000,
     rotationConfirmRepromptMs: parseIntSetting("OPENCODE_TG_ROTATION_CONFIRM_REPROMPT_H", 12, 1) * 3600_000,
+    // --- Office view (spec O3, R9.1): the read-only Mini App server ---
+    // Default OFF: only an explicit "1"/"true" enables it (like uploads/react).
+    office: process.env.OPENCODE_TG_OFFICE === "1" || process.env.OPENCODE_TG_OFFICE === "true",
+    officePort: parseIntSetting("OPENCODE_TG_OFFICE_PORT", 0, 0),
+    officeUrl: (process.env.OPENCODE_TG_OFFICE_URL ?? "").replace(/\/+$/, ""),
   };
   const agent = process.env.OPENCODE_DEFAULT_AGENT?.trim();
   if (agent) cfg.defaultAgent = agent;
