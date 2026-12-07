@@ -10,10 +10,14 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
+const requireCjs = createRequire(import.meta.url);
+const { encode: b64enc, decode: b64dec } = requireCjs("../src/office/web/encoding.cjs"); // the exact file the web app loads
 import { configureAudit } from "../src/audit.js";
 import {
   OFFICE_TEXTS,
   OFFICE_APP_SLUG,
+  encodeStartParam,
   auditOfficeOpen,
   officeDirectLink,
   officeLaunchButton,
@@ -50,8 +54,8 @@ try {
     check("private: row has exactly one button", rows?.[0].length === 1);
     check("private: web_app button (no plain url)", !!btn?.web_app && !btn?.url, JSON.stringify(btn));
     check(
-      "private: url contains ?startapp=<conv>",
-      btn?.web_app?.url === `https://office.example.net/office?startapp=${PRIVATE_CONV}`,
+      "private: url carries the ENCODED conv as startapp",
+      btn?.web_app?.url === `https://office.example.net/office?startapp=${encodeStartParam(PRIVATE_CONV)}`,
       btn?.web_app?.url,
     );
   }
@@ -62,8 +66,8 @@ try {
     const btn = r.inlineKeyboard?.inline_keyboard[0][0];
     check("group: url button (no web_app)", !!btn?.url && !btn?.web_app, JSON.stringify(btn));
     check(
-      "group: direct link t.me/<bot>/<app>?startapp=<conv>",
-      btn?.url === `https://t.me/${BOT}/${OFFICE_APP_SLUG}?startapp=${GROUP_TOPIC_CONV}`,
+      "group: direct link carries the ENCODED conv",
+      btn?.url === `https://t.me/${BOT}/${OFFICE_APP_SLUG}?startapp=${encodeStartParam(GROUP_TOPIC_CONV)}`,
       btn?.url,
     );
   }
@@ -110,14 +114,27 @@ try {
 
   // ── one pure helper builds BOTH link forms ───────────────────────────────
   {
-    check("start-param url form", officeStartParamUrl("https://x.y/z", "42") === "https://x.y/z?startapp=42");
-    check("direct link form", officeDirectLink("somebot", "-1:2") === `https://t.me/somebot/${OFFICE_APP_SLUG}?startapp=-1:2`);
+    check("start-param url form (encoded)", officeStartParamUrl("https://x.y/z", "42") === `https://x.y/z?startapp=${encodeStartParam("42")}`);
+    check("direct link form (encoded)", officeDirectLink("somebot", "-1:2") === `https://t.me/somebot/${OFFICE_APP_SLUG}?startapp=${encodeStartParam("-1:2")}`);
     const b1 = officeLaunchButton({ officeUrl: "https://x.y/z", botUsername: "somebot", conv: "42", chatIsPrivate: true, label: "B" });
     const b2 = officeLaunchButton({ officeUrl: "https://x.y/z", botUsername: "somebot", conv: "42", chatIsPrivate: false, label: "B" });
     const b3 = officeLaunchButton({ officeUrl: "https://x.y/z", botUsername: undefined, conv: "42", chatIsPrivate: false, label: "B" });
-    check("helper: private → web_app", b1?.web_app?.url === "https://x.y/z?startapp=42" && !b1?.url);
-    check("helper: group → url", b2?.url === `https://t.me/somebot/${OFFICE_APP_SLUG}?startapp=42` && !b2?.web_app);
+    check("helper: private → web_app", b1?.web_app?.url === `https://x.y/z?startapp=${encodeStartParam("42")}` && !b1?.url);
+    check("helper: group → url", b2?.url === `https://t.me/somebot/${OFFICE_APP_SLUG}?startapp=${encodeStartParam("42")}` && !b2?.web_app);
     check("helper: group + unknown username → null", b3 === null);
+  }
+
+  // ── start-param encoding: platform charset [A-Za-z0-9_-], round-trips the app decoder ──
+  {
+    const convs = ["8635324226", "-1004495820706", "-1004495820706:42", "123:45"];
+    for (const c of convs) {
+      const e = encodeStartParam(c);
+      check(`charset: ${c} → [A-Za-z0-9_-] only`, /^[A-Za-z0-9_-]+$/.test(e), e);
+      check(`node encoder ≡ shipped browser encoder (${c})`, e === b64enc(c), e);
+      check(`shipped browser decoder round-trips (${c})`, b64dec(e) === c, b64dec(e));
+    }
+    check("browser decoder rejects the RAW forum key (fallback regex must catch it)", b64dec("-1004495820706:42") === "");
+    check("raw conv-key fallback regex accepts forum topic keys", /^-?\d+(:\d+)?$/.test("-1004495820706:42") && /^-?\d+(:\d+)?$/.test("123456789"));
   }
 
   // ── (6) R9.4 audit rate limit: one line per minute per user ──────────────

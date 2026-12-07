@@ -99,14 +99,23 @@ export interface OfficeBtn {
 
 export type OfficeKeyboard = { inline_keyboard: OfficeBtn[][] };
 
-/** The launch query appended to every link (R1.2): the raw conv as startParam. */
-export function officeStartParamUrl(base: string, conv: ConvKey): string {
-  return `${base}?startapp=${conv}`;
+/**
+ * Telegram only allows [A-Za-z0-9_-] in a Mini App start param, but forum-topic
+ * conv keys contain ":" (src/conv.ts). Encode base64url (no padding); the web
+ * app decodes it in src/office/web/encoding.cjs (OFFICE_ENCODING).
+ */
+export function encodeStartParam(conv: ConvKey): string {
+  return Buffer.from(conv, "utf8").toString("base64url");
 }
 
-/** The group/forum direct link (R1.2): `t.me/<bot>/<app>?startapp=<conv>`. */
+/** The launch query appended to every link (R1.2): the encoded conv as startParam. */
+export function officeStartParamUrl(base: string, conv: ConvKey): string {
+  return `${base}?startapp=${encodeStartParam(conv)}`;
+}
+
+/** The group/forum direct link (R1.2): `t.me/<bot>/<app>?startapp=<encoded conv>`. */
 export function officeDirectLink(botUsername: string, conv: ConvKey): string {
-  return `https://t.me/${botUsername}/${OFFICE_APP_SLUG}?startapp=${conv}`;
+  return `https://t.me/${botUsername}/${OFFICE_APP_SLUG}?startapp=${encodeStartParam(conv)}`;
 }
 
 /**

@@ -97,8 +97,17 @@ const parsedInitData = parseInitData(state.initData);
  * (initData.chat.id). Conv keys are plain "<chatId>" or "<chatId>:<threadId>"
  * (src/conv.ts) — the chat-id-only form covers private chats. Last resort
  * "0" makes the server answer with an empty snapshot, never a crash. */
+/* startParam arrives base64url-encoded (the platform start-param charset is
+ * [A-Za-z0-9_-] but forum conv keys contain ":"); encoding.cjs decodes it.
+ * Raw conv-key fallback covers links built before the encoding landed. */
+function resolveStartParam(p) {
+  if (!p) return "";
+  const d = typeof OFFICE_ENCODING !== "undefined" ? OFFICE_ENCODING.decode(p) : "";
+  if (d) return d;
+  return /^-?\d+(:\d+)?$/.test(p) ? p : "";
+}
 state.conv =
-  (tg && tg.startParam) ||
+  resolveStartParam(tg && tg.startParam) ||
   params.get("conv") ||
   (parsedInitData.chat && parsedInitData.chat.id != null ? String(parsedInitData.chat.id) : "") ||
   "0";
