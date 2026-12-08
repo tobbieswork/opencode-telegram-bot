@@ -186,8 +186,18 @@ async function apiOffice(
       cs = state.convs[root];
     }
   }
+  // No start param: the app was opened from the bot's profile / menu / recent
+  // apps, not from the /office button, and sends the sentinel "0". Serve the
+  // verified user's OWN manager office (or the only one, single-user case).
+  if (!cs && conv === "0") {
+    const own = ownManagerConv(state, v.userId);
+    if (own) {
+      convKey = own;
+      cs = state.convs[own];
+    }
+  }
   if (!cs) {
-    audit({ action: "office_denied", userId: v.userId, chatId: conv, meta: { reason: "unknown_conv" } });
+    audit({ action: "office_denied", userId: v.userId, chatId: conv.slice(0, 64), meta: { reason: "unknown_conv" } });
     return send(404, JSON.stringify({ error: "unknown conv" }), JSON_CT);
   }
   if (cs.createdBy !== v.userId && !singleManagerConv(state)) {
@@ -205,6 +215,13 @@ async function apiOffice(
  * True when state holds exactly one manager conversation — the single-user
  * case where the allow-list alone is the access control (5.5).
  */
+function ownManagerConv(state: OfficeState, userId: number): string | undefined {
+  const managers = Object.entries(state.convs).filter(([, s]) => s.manager);
+  const mine = managers.find(([, s]) => s.createdBy === userId);
+  if (mine) return mine[0];
+  return managers.length === 1 ? managers[0][0] : undefined;
+}
+
 function singleManagerConv(state: OfficeState): boolean {
   let managers = 0;
   for (const s of Object.values(state.convs)) {

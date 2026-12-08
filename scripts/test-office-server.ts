@@ -221,6 +221,23 @@ async function main(): Promise<void> {
       check("4b: unknown chat's topic conv → still 404 (no cross-chat leak)", r2.status === 404, `status ${r2.status}`);
     }
 
+    // ── 4c. "0" (no start param: opened from the bot profile / menu) → the
+    //        verified user's OWN manager office; never another user's ──────
+    {
+      const r = await fetch(api({ conv: "0", initData: validInitData(ALICE) }));
+      const snap = JSON.parse(await r.text());
+      check("4c: conv 0 → the user's own manager office (200)", r.status === 200, `status ${r.status}`);
+      check("4c: …with that office's workers", snap.desks.some((d: { id: string }) => d.id === "w:cart-api"), JSON.stringify(snap.desks.map((d: { id: string }) => d.id)));
+
+      // Only Bob's manager exists (two-manager rule does not apply: one
+      // manager, but created by someone else) → the single-manager case.
+      const realConvs = state.convs;
+      state.convs = { "7654321": realConvs["7654321"], "5555555": { manager: true, createdBy: 42 } };
+      const r2 = await fetch(api({ conv: "0", initData: validInitData(ALICE) }));
+      check("4c: no manager of this user among several → still 404", r2.status === 404, `status ${r2.status}`);
+      state.convs = realConvs;
+    }
+
     // ── 5. ETag: 200 → 304 with If-None-Match → state change → new ETag ───
     {
       const r1 = await fetch(api({ conv: "1234567", initData: validInitData(ALICE) }));
