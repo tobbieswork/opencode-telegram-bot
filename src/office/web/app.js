@@ -30,6 +30,9 @@ const LABELS = {
     task: "Nhiệm vụ", updated: "Cập nhật", result: "Kết quả",
     empty: "—",
     openTopicDesktop: "Chỉ mở được bên trong Telegram",
+    activity: "Hoạt động", lastError: "Lỗi gần nhất",
+    worker: "Người thực hiện", time: "Thời gian", error: "Lỗi",
+    noDetails: "không có chi tiết",
   },
   en: {
     idle: "Idle", running: "Running", waiting: "Waiting",
@@ -38,6 +41,9 @@ const LABELS = {
     task: "Task", updated: "Updated", result: "Result",
     empty: "—",
     openTopicDesktop: "Only opens inside Telegram",
+    activity: "Activity", lastError: "Last error",
+    worker: "Worker", time: "Time", error: "Error",
+    noDetails: "no details",
   },
 };
 
@@ -89,6 +95,8 @@ const state = {
   slotAssign: new Map(), /* desk id -> slot 0..7, stable across polls (5.2) */
   doneAt: new Map(),     /* desk id -> ms time of the "done" transition */
   panelDeskId: null,
+  errorPanel: null,     /* A5: { name, at, text } while the LAST ERROR panel is open */
+  bubbleSeen: new Map(), /* A3: desk id -> activity text already faded in (reset on change) */
   reduceMotion: false,
   fontReady: false,
   clock: { server: 0, client: 0 },
@@ -284,6 +292,13 @@ const MOCK_TASKS = [
   "Add delivery retry with backoff",
   "Migrate legacy config keys",
 ];
+/* v2 A3 mock: one long label per name so the bubble truncation (18 + …) is visible */
+const MOCK_ACTIVITY = [
+  "Reading src/bot.ts", "Refactoring the OAuth token refresh flow",
+  "Polishing the onboarding screens", "Rebuilding the ingest data pipeline",
+  "Tuning the search index shards", "Adding delivery retry with backoff",
+  "Migrating legacy config keys",
+];
 function buildMockSnapshot(mode) {
   const now = Date.now();
   const ages = [20e3, 2 * 60e3, 5 * 60e3, 9 * 60e3, 15 * 60e3, 26 * 60e3, 41 * 60e3];
@@ -292,6 +307,8 @@ function buildMockSnapshot(mode) {
     kind: "worker",
     name: MOCK_NAMES[i],
     status,
+    /* v2 (A1): present only while running */
+    activity: status === "running" ? MOCK_ACTIVITY[i] : undefined,
     task: MOCK_TASKS[i],
     lastResult: status === "done" ? "All 12 tests pass, merged to main."
       : status === "failed" ? "tsc error: cannot find module './db'"
@@ -300,9 +317,12 @@ function buildMockSnapshot(mode) {
     /* one desk without a topicUrl to exercise the hidden-button case */
     topicUrl: status === "stopped" ? undefined : "https://t.me/c/999999999/123",
   });
+  const mgrRunning = mode === "all" || mode === "mission";
   const mgr = {
     id: "manager", kind: "manager", name: "Manager",
-    status: mode === "all" || mode === "mission" ? "running" : "idle",
+    status: mgrRunning ? "running" : "idle",
+    /* v2 (A1): the Manager shows its own activity line while steering */
+    activity: mgrRunning ? "Steering 3 workers" : undefined,
     updatedAt: now - 60e3,
   };
   let desks, more;
@@ -322,15 +342,26 @@ function buildMockSnapshot(mode) {
   }
   const running = desks.filter((d) => d.status === "running").length;
   const failed = desks.find((d) => d.kind === "worker" && d.status === "failed");
+  /* v2 (A1/A5): a failed worker carries wall.errorDetail so mock mode can
+   * demo the LAST ERROR panel (name + time + redacted tail, ≤ 300 chars). */
+  const errAt = now - 6 * 60e3;
   return {
-    version: 1,
+    version: 2,
     now,
     bot: { busy: running > 0 },
+    canWrite: false, /* mock is read-only */
     wall: {
       agentsOn: desks.length,
       agentsRunning: running,
       missionSince: mgr.status === "running" ? now - 750e3 : null,
       lastError: failed ? failed.name : null,
+      errorDetail: failed ? {
+        name: failed.name,
+        at: errAt,
+        text: "tsc: cannot find module './db' (3 sites)\n" +
+          "TS2307: Module \"./db\" or its corresponding type declarations could not be found.\n" +
+          "Hint: regenerate the db client before building.",
+      } : undefined,
     },
     desks,
     more,
@@ -380,6 +411,7 @@ function applySnapshot(snap) {
   if (state.panelDeskId && !snap.desks.some((d) => d.id === state.panelDeskId)) {
     closePanel();
   }
+  if (state.errorPanel && !(snap.wall && snap.wall.lastError)) closePanel();
   if (state.panelDeskId) refreshPanel();
 }
 
@@ -505,25 +537,84 @@ function setOffline(on) {
 /* ============================ detail panel (R4) ============================ */
 const panel = $("panel");
 const pName = $("p-name"), pStatus = $("p-status"), pTask = $("p-task"),
-  pUpdated = $("p-updated"), pResult = $("p-result"), pOpen = $("p-open");
+  pUpdated = $("p-updated"), pResult = $("p-result"), pOpen = $("p-open"),
+  lTask = $("l-task"), lUpdated = $("l-updated"), lResult = $("l-result"),
+  lActivity = $("l-activity"), pActivity = $("p-activity"), pErr = $("p-err");
+
+function fmtHMS(ms) {
+  /* HH:MM:SS, local time, from a ms epoch (errorDetail.at) */
+  if (ms == null || !isFinite(ms)) return "";
+  const d = new Date(ms);
+  const p2 = (n) => String(n).padStart(2, "0");
+  return p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
+}
 
 function openPanel(desk) {
   state.panelDeskId = desk.id;
+  state.errorPanel = null;
+  refreshPanel();
+  panel.hidden = false;
+}
+function openErrorPanel(detail) {
+  /* A5: detail = { name, at (ms epoch | null), text (string | null) } */
+  state.panelDeskId = null;
+  state.errorPanel = detail;
   refreshPanel();
   panel.hidden = false;
 }
 function closePanel() {
   state.panelDeskId = null;
+  state.errorPanel = null;
   panel.hidden = true;
 }
 $("p-close").addEventListener("click", (e) => { e.stopPropagation(); closePanel(); });
 
+function refreshErrorPanel() {
+  const ep = state.errorPanel;
+  /* restore the desk-mode chrome, then rewrite for the error layout */
+  pStatus.hidden = false;
+  pName.textContent = L.lastError;
+  pStatus.textContent = L.failed;
+  pStatus.dataset.status = "failed";
+  lTask.textContent = L.worker;
+  lUpdated.textContent = L.time;
+  lResult.textContent = L.error;
+  lActivity.hidden = true; pActivity.hidden = true;
+  pTask.textContent = ep.name || L.empty;
+  pUpdated.textContent = fmtHMS(ep.at) || L.empty;
+  if (ep.text) {
+    /* (c) the error tail, wrapped at word boundaries by CSS (pre-wrap) */
+    pResult.hidden = true; lResult.hidden = false;
+    pErr.hidden = false;
+    pErr.textContent = ep.text;
+    pErr.scrollTop = 0;
+  } else {
+    /* old server: lastError set but no errorDetail */
+    pResult.hidden = false; lResult.hidden = false;
+    pResult.textContent = L.noDetails;
+    pErr.hidden = true;
+  }
+  pOpen.hidden = true;
+}
+
 function refreshPanel() {
+  if (state.errorPanel) { refreshErrorPanel(); return; }
   const d = deskById(state.panelDeskId);
   if (!d) { closePanel(); return; }
+  pStatus.hidden = false;
+  pErr.hidden = true;
   pName.textContent = d.name;
   pStatus.textContent = L[d.status] || d.status;
   pStatus.dataset.status = d.status;
+  /* restore desk-mode labels (the error panel rewrites the same dts) */
+  lTask.textContent = L.task;
+  lUpdated.textContent = L.updated;
+  lResult.textContent = L.result;
+  pResult.hidden = false; lResult.hidden = false; lTask.hidden = false; lUpdated.hidden = false;
+  /* A4: full activity line under the status; row omitted when absent */
+  const hasAct = d.status === "running" && typeof d.activity === "string" && d.activity.length > 0;
+  lActivity.hidden = !hasAct; pActivity.hidden = !hasAct;
+  if (hasAct) pActivity.textContent = d.activity;
   pTask.textContent = d.task || L.empty;
   pResult.textContent = d.lastResult || L.empty;
   pUpdated.textContent = d.updatedAt != null ? timeAgo(effNow() - d.updatedAt) : L.empty;
@@ -547,6 +638,7 @@ function refreshPanel() {
 }
 
 function refreshPanelTimes() {
+  if (state.errorPanel) return; /* pUpdated shows the fixed HH:MM:SS here */
   const d = deskById(state.panelDeskId);
   if (d && d.updatedAt != null) pUpdated.textContent = timeAgo(effNow() - d.updatedAt);
 }
@@ -557,6 +649,27 @@ canvas.addEventListener("click", (e) => {
   const r = canvas.getBoundingClientRect();
   const x = (e.clientX - r.left) * SPRITES.W / r.width;
   const y = (e.clientY - r.top) * SPRITES.H / r.height;
+  /* D9: the LAST ERROR wall screen is tappable when it carries an error.
+   * The other real screens are display-only (R6.3) — a tap on them is a
+   * tap-outside for the panel, like the floor. */
+  const wall = state.snapshot && state.snapshot.wall;
+  if (wall && wall.lastError && SPRITES.WALL_HITS) {
+    for (const h of SPRITES.WALL_HITS) {
+      if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
+        if (h.real === "lasterr") {
+          const det = wall.errorDetail;
+          openErrorPanel({
+            name: (det && det.name) || wall.lastError,
+            at: det && det.at != null ? det.at : null,
+            text: det && typeof det.text === "string" && det.text ? det.text : null,
+          });
+        } else {
+          closePanel();
+        }
+        return;
+      }
+    }
+  }
   for (let i = 0; i < 8; i++) {
     const h = SPRITES.SLOT_HITS[i];
     if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
@@ -571,7 +684,7 @@ canvas.addEventListener("click", (e) => {
 });
 
 document.addEventListener("click", () => {
-  if (state.panelDeskId) closePanel(); /* tap outside the panel */
+  if (state.panelDeskId || state.errorPanel) closePanel(); /* tap outside */
 });
 
 /* ============================ reduce motion (R5.3) ============================ */
@@ -600,6 +713,7 @@ function frame(ts) {
   const deskAt = new Array(8).fill(null);
   if (snap) {
     const bySlot = new Map();
+    const visible = new Set();
     for (const [id, slot] of state.slotAssign) if (slot < 8) bySlot.set(slot, id);
     for (const [slot, id] of bySlot) {
       const d = deskById(id);
@@ -607,6 +721,11 @@ function frame(ts) {
       const doneAt = state.doneAt.get(id);
       d.__doneYoung = doneAt != null && effNow() - doneAt < DONE_MS;
       deskAt[slot] = d;
+      visible.add(d.id);
+    }
+    /* A3: drop bubble fade state for desks that are no longer displayed */
+    for (const id of [...state.bubbleSeen.keys()]) {
+      if (!visible.has(id)) state.bubbleSeen.delete(id);
     }
   }
   /* R5.2: parked when ANY desk is running or waiting; bot.busy additionally
@@ -637,6 +756,7 @@ function frame(ts) {
 $("l-task").textContent = L.task;
 $("l-updated").textContent = L.updated;
 $("l-result").textContent = L.result;
+$("l-activity").textContent = L.activity;
 setOffline(false);
 requestAnimationFrame(frame);
 poll(); /* first poll immediately (also renders the first mock frame) */

@@ -68,6 +68,9 @@
     shadow: "rgba(0,0,0,0.35)",
     cup: "#c8d2e8",
     plate: "#0d1120",
+    bubbleBg: "#0c1120",
+    bubbleEdge: "#5a6b95",
+    bubbleText: "#dfe7ff",
   };
 
   /* ---- 12 character colours, picked by a hash of the desk id (5.4) ---- */
@@ -93,6 +96,7 @@
     "6": [3, 4, 6, 5, 3], "7": [7, 1, 2, 2, 2], "8": [2, 5, 2, 5, 2],
     "9": [2, 5, 3, 1, 6],
     "?": [2, 5, 2, 0, 2], "!": [2, 2, 2, 0, 2], ":": [0, 2, 0, 2, 0],
+    "…": [0, 0, 0, 0, 7],
     "+": [0, 2, 7, 2, 0], "-": [0, 0, 7, 0, 0], ".": [0, 0, 0, 0, 2],
     " ": [0, 0, 0, 0, 0],
   };
@@ -204,6 +208,13 @@
     { x: 292, w: 40, label: "ISS",        tint: "#101f38", fg: "#5c8ce0", fgDim: "#2f4c85" },
     { x: 341, w: 40, label: "COMMS",      tint: "#2e2410", fg: "#d9a13c", fgDim: "#8a6a25" },
   ];
+
+  /* Tappable wall screens (A3/D9): the 2px frame rect of each REAL screen.
+   * Only LAST ERROR opens a panel (in app.js); the others are decorative
+   * (R6.3) and tapping them just closes any open panel. */
+  const WALL_HITS = WALL_SCREENS.filter((s) => s.real).map((s) => ({
+    real: s.real, x: s.x - 2, y: 10, w: s.w + 4, h: 44,
+  }));
 
   /* R6.1 MISSION: "12M 30S" / "1H 05M", or IDLE. Ticks between polls from
    * the extrapolated now (same trick as the detail panel's "2m ago"). */
@@ -386,6 +397,46 @@
     }
   }
 
+  /* A3/D8: activity bubble above a running desk. 18 chars + "…" (D8),
+   * 3x5 bitmap font (same small face as the wall text), 1px-rounded rect,
+   * dark bg / light text, pointer toward the desk. The body sits in the
+   * clear strip between the wall and the monitor, so it never occludes the
+   * status screen or the name plate. Alpha = fade-in on text change
+   * (computed by app.js; 1 under reduce motion, R5.3). */
+  function roundedRectPixel(ctx, x, y, w, h, color) {
+    /* pixel-rounded rect: 1px corner notches on all four corners */
+    px(ctx, x + 1, y, w - 2, 1, color);
+    px(ctx, x, y + 1, w, h - 2, color);
+    px(ctx, x + 1, y + h - 1, w - 2, 1, color);
+  }
+  function drawActivityBubble(ctx, cx, y0, desk, reduce) {
+    const label = String(desk.activity).slice(0, 18) +
+      (String(desk.activity).length > 18 ? "…" : "");
+    const tw = Math.max(0, label.length * 4 - 1);
+    const bw = tw + 6;              /* 3px padding each side */
+    const bh = 11;                  /* 5px glyphs + 3 top + 3 bottom */
+    const bx = Math.round(cx - bw / 2);
+    const tipY = y0 - 1;            /* pointer tip 1px above the monitor top */
+    const by = tipY - 2 - bh + 1;   /* body top (2px tail below the body) */
+    const alpha = reduce || desk.__bubbleAlpha == null
+      ? 1 : Math.max(0, Math.min(1, desk.__bubbleAlpha));
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    roundedRectPixel(ctx, bx, by, bw, bh, PALETTE.bubbleBg);
+    /* 1px edge */
+    px(ctx, bx + 1, by, bw - 2, 1, PALETTE.bubbleEdge);
+    px(ctx, bx, by + 1, 1, bh - 2, PALETTE.bubbleEdge);
+    px(ctx, bx + bw - 1, by + 1, 1, bh - 2, PALETTE.bubbleEdge);
+    px(ctx, bx + 1, by + bh - 1, bw - 2, 1, PALETTE.bubbleEdge);
+    /* tail: opens the bottom edge, 3px wide narrowing to a 1px tip */
+    px(ctx, cx - 1, by + bh - 1, 3, 1, PALETTE.bubbleBg);
+    px(ctx, cx - 1, by + bh, 3, 1, PALETTE.bubbleBg);
+    px(ctx, cx, by + bh + 1, 1, 1, PALETTE.bubbleBg);
+    /* text, vertically centred in the body */
+    drawBitmapText(ctx, label, bx + ((bw - tw) >> 1), by + 3, PALETTE.bubbleText, 1);
+    ctx.restore();
+  }
+
   /* ---- desk ---- */
   function drawDesk(ctx, i, desk, t, reduce) {
     const x0 = SLOT_X(i), y0 = SLOT_Y(i), cx = x0 + 40;
@@ -420,6 +471,10 @@
       : desk.status === "failed" ? "slumped"
       : celebrating ? "thumbsup" : "sitting";
     drawCharacter(ctx, cx, y0, shirt, hair, pose, t, reduce);
+    /* A3/D8: activity bubble (running + non-empty activity only) */
+    if (desk.status === "running" && typeof desk.activity === "string" && desk.activity) {
+      drawActivityBubble(ctx, cx, y0, desk, reduce);
+    }
     /* name plate (R3.6/R3.7): 12 chars max */
     const label = mgr ? "MANAGER" : desk.name.slice(0, 12);
     px(ctx, cx - 26, y0 + 40, 52, 9, PALETTE.plate);
@@ -671,7 +726,7 @@
 
   global.OfficeSprites = {
     W, H, WALL_H,
-    PALETTE, COLORS, SLOT_HITS, FONT3X5,
+    PALETTE, COLORS, SLOT_HITS, WALL_HITS, FONT3X5,
     DESK_RECTS, COFFEE_POS,
     deskColors,
     drawRoom,
