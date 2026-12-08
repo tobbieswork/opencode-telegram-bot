@@ -56,6 +56,7 @@ Give the bot a second, visual way to see its work. A Telegram Mini App shows a p
 - R2.3 A failed check shall return 401 and shall write an `office_denied` audit line with the reason, never the `initData` itself.
 - R2.4 The server shall bind to `127.0.0.1` only. Public reach is through the tunnel in section 5.
 - R2.5 The API shall be read-only: `GET` only, no endpoint changes state.
+- R2.6 When the app asks for conv `"0"` (opened without a start param — bot profile, menu, or recent apps), the server shall resolve the verified user's own chat ROOT conv (top-level key, no `:topic` suffix) matched by `createdBy`, or the state's only chat conv when exactly one exists (single-user case). Resolution shall NOT filter on `ChatState.manager` — that flag is a session-creation marker, absent on long-lived root convs (live regression 2026-12-08). Ambiguity (no own chat among several) → 404 `unknown_conv`.
 
 ### R3 What the room shows
 - R3.1 The room shall show one desk for the Manager session and one desk per worker of the Manager's conversation.
