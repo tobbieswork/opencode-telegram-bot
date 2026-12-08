@@ -16,8 +16,13 @@
  * Mock mode (desktop screenshot review): ?mock=all | ?mock=manager-only |
  * ?mock=mission |
  * ?mock=idle,running,waiting,done,failed,stopped — built-in fixture, no
- * network. See the clearly-marked block below; it is unreachable from the
- * real data path (which only runs when ?mock= is absent).
+ * network. ?mock=question and ?mock=question-ro add two waiting desks
+ * carrying prompts (a form: 2 options + custom, field 1/2; and a
+ * permission) so the answer panel can be reviewed; question-ro flips
+ * canWrite off (read-only panel). In mock mode the answer buttons show
+ * a short "mock" note instead of POSTing. See the clearly-marked block
+ * below; it is unreachable from the real data path (which only runs when
+ * ?mock= is absent).
  */
 "use strict";
 
@@ -33,6 +38,14 @@ const LABELS = {
     activity: "Hoạt động", lastError: "Lỗi gần nhất",
     worker: "Người thực hiện", time: "Thời gian", error: "Lỗi",
     noDetails: "không có chi tiết",
+    answeredInChat: "Đã trả lời trong chat",
+    allowOnce: "Cho phép một lần",
+    reject: "Từ chối",
+    typeFreely: "Gõ tự do…",
+    send: "Gửi",
+    readOnly: "chỉ đọc",
+    answerSent: "Đã gửi câu trả lời",
+    mockNotSent: "Mô phỏng — không gửi",
   },
   en: {
     idle: "Idle", running: "Running", waiting: "Waiting",
@@ -44,6 +57,14 @@ const LABELS = {
     activity: "Activity", lastError: "Last error",
     worker: "Worker", time: "Time", error: "Error",
     noDetails: "no details",
+    answeredInChat: "Answered in chat",
+    allowOnce: "Allow once",
+    reject: "Reject",
+    typeFreely: "Type freely…",
+    send: "Send",
+    readOnly: "read-only",
+    answerSent: "Answer sent",
+    mockNotSent: "Mock — nothing sent",
   },
 };
 
@@ -95,6 +116,21 @@ const state = {
   slotAssign: new Map(), /* desk id -> slot 0..7, stable across polls (5.2) */
   doneAt: new Map(),     /* desk id -> ms time of the "done" transition */
   panelDeskId: null,
+  /* B4: question-panel state (see the question panel section below) */
+  qMode: "none",         /* "none" | "question" | "answered" | "success" */
+  qKey: null,              /* identity of the rendered question (id:idx:write) */
+  qDeskId: null,           /* desk id the rendered question belongs to */
+  qButtons: [],            /* answer buttons enabled/disabled together */
+  qCustomToggle: null,     /* the "Type freely..." button, until revealed */
+  qCustomInput: null,      /* the revealed free-text input, if any */
+  qCustomSend: null,       /* the revealed send button, if any */
+  qStatusEl: null,         /* the transient status line element */
+  qInFlight: false,        /* an answer POST is in flight */
+  qLocked: false,          /* buttons locked (after success, before close) */
+  qGuardUntil: 0,          /* 300 ms accidental-tap guard expiry (ms) */
+  qForceReadOnly: false,   /* set after a 403 writes_disabled (D-6) */
+  qCloseTimer: null,       /* auto-close timer (answered / success) */
+  pendingPoll: false,      /* re-poll once the in-flight poll ends (B4) */
   errorPanel: null,     /* A5: { name, at, text } while the LAST ERROR panel is open */
   bubbleSeen: new Map(), /* A3: desk id -> activity text already faded in (reset on change) */
   reduceMotion: false,
@@ -326,7 +362,23 @@ function buildMockSnapshot(mode) {
     updatedAt: now - 60e3,
   };
   let desks, more;
-  if (mode === "manager-only") {
+  /* B4: waiting desks carrying prompts (form + permission) so the
+   * answer panel can be reviewed; question-ro flips canWrite off (D-6). */
+  if (mode === "question" || mode === "question-ro") {
+    const f = worker(0, "waiting");
+    f.prompt = {
+      id: "frm_mock1", kind: "form", index: 0, total: 2,
+      field: {
+        title: "Which database should the API use?",
+        options: [{ i: 0, label: "Postgres" }, { i: 1, label: "SQLite" }],
+        allowCustom: true,
+      },
+    };
+    const pm = worker(1, "waiting");
+    pm.prompt = { id: "perm_mock1", kind: "permission", text: "Allow this tool to run: rm -rf build/" };
+    desks = [mgr, f, pm];
+    more = 0;
+  } else if (mode === "manager-only") {
     desks = [mgr]; more = 0;
   } else if (mode === "mission") {
     desks = [mgr, worker(0, "idle"), worker(1, "idle"), worker(2, "idle")];
@@ -349,7 +401,9 @@ function buildMockSnapshot(mode) {
     version: 2,
     now,
     bot: { busy: running > 0 },
-    canWrite: false, /* mock is read-only */
+    /* B4: the question mock is writable so the answer buttons render;
+     * every other mock stays read-only (D-6). */
+    canWrite: mode === "question",
     wall: {
       agentsOn: desks.length,
       agentsRunning: running,
@@ -462,7 +516,18 @@ async function poll() {
   }
   setOffline(!state.online);
   polling = false;
-  schedulePoll(state.backoff);
+  /* B4: an answer was just applied (or dropped stale) - fetch again at
+   * once instead of waiting for the 3 s tick. */
+  if (state.pendingPoll) { state.pendingPoll = false; schedulePoll(0); }
+  else schedulePoll(state.backoff);
+}
+
+/* B4: force an immediate re-poll. If a poll is already in flight, a flag
+ * makes it chain one more poll right after it finishes. */
+function pollNow() {
+  state.pendingPoll = true;
+  clearTimeout(pollTimer);
+  if (!polling) poll();
 }
 
 function failPoll(reason) {
@@ -539,7 +604,8 @@ const panel = $("panel");
 const pName = $("p-name"), pStatus = $("p-status"), pTask = $("p-task"),
   pUpdated = $("p-updated"), pResult = $("p-result"), pOpen = $("p-open"),
   lTask = $("l-task"), lUpdated = $("l-updated"), lResult = $("l-result"),
-  lActivity = $("l-activity"), pActivity = $("p-activity"), pErr = $("p-err");
+  lActivity = $("l-activity"), pActivity = $("p-activity"), pErr = $("p-err"),
+  pRows = $("p-rows"), pQuestion = $("p-question");
 
 function fmtHMS(ms) {
   /* HH:MM:SS, local time, from a ms epoch (errorDetail.at) */
@@ -552,6 +618,7 @@ function fmtHMS(ms) {
 function openPanel(desk) {
   state.panelDeskId = desk.id;
   state.errorPanel = null;
+  resetQuestion();
   refreshPanel();
   panel.hidden = false;
 }
@@ -559,15 +626,21 @@ function openErrorPanel(detail) {
   /* A5: detail = { name, at (ms epoch | null), text (string | null) } */
   state.panelDeskId = null;
   state.errorPanel = detail;
+  resetQuestion();
   refreshPanel();
   panel.hidden = false;
 }
 function closePanel() {
   state.panelDeskId = null;
   state.errorPanel = null;
+  resetQuestion();
   panel.hidden = true;
 }
 $("p-close").addEventListener("click", (e) => { e.stopPropagation(); closePanel(); });
+/* B4: a tap inside the question area must NOT dismiss the panel - stop the
+ * click from bubbling to the document-level "tap outside" handler. The
+ * buttons' own handlers still run first (bubbling order). */
+pQuestion.addEventListener("click", (e) => e.stopPropagation());
 
 function refreshErrorPanel() {
   const ep = state.errorPanel;
@@ -595,6 +668,8 @@ function refreshErrorPanel() {
     pErr.hidden = true;
   }
   pOpen.hidden = true;
+  pRows.hidden = false;
+  resetQuestion();
 }
 
 function refreshPanel() {
@@ -606,7 +681,25 @@ function refreshPanel() {
   pName.textContent = d.name;
   pStatus.textContent = L[d.status] || d.status;
   pStatus.dataset.status = d.status;
+
+  /* B4: a waiting desk whose snapshot carries a prompt shows the answer
+   * panel instead of the plain desk rows. */
+  if (d.prompt) { enterQuestionMode(d); return; }
+  if (state.qMode === "question" && state.qDeskId === d.id) {
+    /* B8: the prompt vanished while the question was up - answered in chat */
+    enterAnsweredMode(d); return;
+  }
+  if (state.qMode === "success" || state.qMode === "answered") {
+    /* keep the transient line; its timer closes the panel */
+    return;
+  }
+  enterNormalMode(d);
+}
+
+/* The plain desk layout (pre-B4 refreshPanel body, minus the chrome). */
+function enterNormalMode(d) {
   /* restore desk-mode labels (the error panel rewrites the same dts) */
+  pRows.hidden = false;
   lTask.textContent = L.task;
   lUpdated.textContent = L.updated;
   lResult.textContent = L.result;
@@ -618,6 +711,8 @@ function refreshPanel() {
   pTask.textContent = d.task || L.empty;
   pResult.textContent = d.lastResult || L.empty;
   pUpdated.textContent = d.updatedAt != null ? timeAgo(effNow() - d.updatedAt) : L.empty;
+  pQuestion.hidden = true;
+  state.qMode = "none";
   /* ONE button (R4.2/R4.3 — read-only, no other controls): hidden when the
    * desk has no topicUrl (5.2); disabled with a tooltip on desktop. */
   if (d.topicUrl) {
@@ -641,6 +736,287 @@ function refreshPanelTimes() {
   if (state.errorPanel) return; /* pUpdated shows the fixed HH:MM:SS here */
   const d = deskById(state.panelDeskId);
   if (d && d.updatedAt != null) pUpdated.textContent = timeAgo(effNow() - d.updatedAt);
+}
+
+/* ============================ question panel (B4) ============================
+ * A waiting desk whose snapshot carries a prompt is answered from the panel
+ * (spec B2/B3, D-3/D-5/D-6): a form shows one large button per option (plus a
+ * "Type freely\u2026" flow when allowCustom), a permission shows "Allow once" /
+ * "Reject" only (D-3 - "always" is never offered in the room). canWrite false
+ * renders the question read-only (D-6). Answers go to POST /api/office/answer
+ * with the raw initData in the X-Telegram-Init-Data header (D-2) and a fresh
+ * requestId (B6); buttons stay disabled for 300 ms after a paint (the
+ * accidental-tap guard, 5.5). #p-question is built with createElement +
+ * textContent only - never innerHTML with server data (R7). */
+
+function effectiveCanWrite() {
+  return !!(state.snapshot && state.snapshot.canWrite) && !state.qForceReadOnly;
+}
+function qKeyOf(d) {
+  const p = d.prompt;
+  const w = effectiveCanWrite() ? "w" : "r";
+  return p.id + ":" + (p.kind === "form" ? p.index : "p") + ":" + w;
+}
+function clearQCloseTimer() {
+  if (state.qCloseTimer) { clearTimeout(state.qCloseTimer); state.qCloseTimer = null; }
+}
+function scheduleQClose(ms) {
+  clearQCloseTimer();
+  state.qCloseTimer = setTimeout(() => { state.qCloseTimer = null; closePanel(); }, ms);
+}
+function resetQuestion() {
+  clearQCloseTimer();
+  state.qMode = "none";
+  state.qKey = null;
+  state.qDeskId = null;
+  state.qButtons = [];
+  state.qCustomToggle = null;
+  state.qCustomInput = null;
+  state.qCustomSend = null;
+  state.qStatusEl = null;
+  state.qInFlight = false;
+  state.qLocked = false;
+  state.qGuardUntil = 0;
+  state.qForceReadOnly = false;
+  pQuestion.hidden = true;
+  pQuestion.textContent = "";
+}
+/* Buttons live only once the 300 ms guard has expired and no POST is in
+ * flight and the panel is not locked after a success. */
+function syncQButtons() {
+  const on = !state.qInFlight && !state.qLocked && Date.now() >= state.qGuardUntil;
+  for (const b of state.qButtons) b.disabled = !on;
+  if (state.qCustomInput) state.qCustomInput.disabled = state.qInFlight || state.qLocked;
+}
+function showQStatus(msg, cls) {
+  const s = state.qStatusEl;
+  if (!s) return;
+  s.textContent = msg;
+  s.className = "q-status" + (cls ? " " + cls : "");
+}
+function enterQuestionMode(d) {
+  clearQCloseTimer();
+  pRows.hidden = true;
+  pOpen.hidden = true;
+  pQuestion.hidden = false;
+  state.qLocked = false;
+  const key = qKeyOf(d);
+  if (key !== state.qKey || state.qDeskId !== d.id) {
+    buildQuestionUI(d);
+    state.qKey = key;
+    state.qDeskId = d.id;
+  }
+  state.qMode = "question";
+  syncQButtons();
+}
+function enterAnsweredMode(d) {
+  /* B8: the prompt vanished from the snapshot while the question was up -
+   * it was answered in chat. Lock the controls, show the "answered in chat"
+   * label, and close the panel after ~2 s. */
+  clearQCloseTimer();
+  state.qLocked = true;
+  state.qMode = "answered";
+  for (const b of state.qButtons) b.disabled = true;
+  if (state.qCustomInput) state.qCustomInput.disabled = true;
+  if (!state.qStatusEl || !state.qStatusEl.isConnected) {
+    const line = document.createElement("div");
+    line.className = "q-status ok";
+    pQuestion.appendChild(line);
+    state.qStatusEl = line;
+  }
+  showQStatus(L.answeredInChat, "ok");
+  scheduleQClose(2000);
+}
+function buildQuestionUI(d) {
+  const p = d.prompt;
+  const canWrite = effectiveCanWrite();
+  pQuestion.textContent = "";
+  state.qButtons = [];
+  state.qCustomToggle = null;
+  state.qCustomInput = null;
+  state.qCustomSend = null;
+
+  const addBtn = (label, extraCls, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "q-opt" + (extraCls ? " " + extraCls : "");
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    pQuestion.appendChild(b);
+    state.qButtons.push(b);
+    return b;
+  };
+  const addReadOnly = () => {
+    const ro = document.createElement("div");
+    ro.className = "q-readonly";
+    ro.textContent = L.readOnly;
+    pQuestion.appendChild(ro);
+  };
+
+  if (p.kind === "form") {
+    if (p.field && p.field.title) {
+      const t = document.createElement("div");
+      t.className = "q-title";
+      t.textContent = p.field.title;
+      pQuestion.appendChild(t);
+    }
+    if (canWrite) {
+      for (const o of (p.field && p.field.options) || []) {
+        addBtn(o.label, "", () => sendAnswer({ option: o.i }));
+      }
+      if (p.field && p.field.allowCustom) {
+        state.qCustomToggle = addBtn(L.typeFreely, "q-custom-toggle", revealCustomInput);
+      }
+    } else addReadOnly();
+  } else {
+    /* permission: redacted text + exactly two buttons (D-3) */
+    const t = document.createElement("div");
+    t.className = "q-text";
+    t.textContent = p.text || "";
+    pQuestion.appendChild(t);
+    if (canWrite) {
+      addBtn(L.allowOnce, "", () => sendAnswer({ decision: "once" }));
+      addBtn(L.reject, "q-reject", () => sendAnswer({ decision: "reject" }));
+    } else addReadOnly();
+  }
+
+  const s = document.createElement("div");
+  s.className = "q-status";
+  pQuestion.appendChild(s);
+  state.qStatusEl = s;
+
+  /* 300 ms accidental-tap guard (5.5) */
+  state.qGuardUntil = Date.now() + 300;
+  state.qLocked = false;
+  syncQButtons();
+  setTimeout(syncQButtons, 300);
+}
+function revealCustomInput() {
+  const toggle = state.qCustomToggle;
+  if (!toggle || state.qCustomInput) return;
+  const row = document.createElement("div");
+  row.className = "q-custom-row";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "q-custom-input";
+  input.maxLength = 500;
+  const send = document.createElement("button");
+  send.type = "button";
+  send.className = "q-opt q-send";
+  send.textContent = L.send;
+  row.appendChild(input);
+  row.appendChild(send);
+  toggle.parentNode.insertBefore(row, toggle);
+  toggle.remove();
+  state.qButtons = state.qButtons.filter((b) => b !== toggle);
+  state.qCustomToggle = null;
+  state.qCustomInput = input;
+  state.qCustomSend = send;
+  state.qButtons.push(send);
+  send.addEventListener("click", submitCustom);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); submitCustom(); }
+  });
+  input.focus();
+  syncQButtons();
+}
+function submitCustom() {
+  const v = state.qCustomInput ? state.qCustomInput.value.trim() : "";
+  if (!v) return;
+  sendAnswer({ text: v });
+}
+/* B6/D-7: a fresh id per request so a replayed body does nothing twice. */
+function newRequestId() {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch { /* fall through to the Math.random fallback */ }
+  return "req-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+/* Telegram HapticFeedback - in-SDK only; desktop has no window.Telegram. */
+function haptic(ok) {
+  const h = tg && tg.HapticFeedback;
+  if (!h) return;
+  try {
+    if (ok) {
+      if (typeof h.notificationOccurred === "function") h.notificationOccurred("success");
+    } else if (typeof h.errorOccurred === "function") {
+      h.errorOccurred();
+    } else if (typeof h.notificationOccurred === "function") {
+      h.notificationOccurred("error");
+    }
+  } catch { /* haptics are best-effort */ }
+}
+async function sendAnswer(choice) {
+  if (state.qInFlight || state.qLocked) return;
+  const d = deskById(state.panelDeskId);
+  const p = d && d.prompt;
+  if (!p) return;
+
+  if (state.mockMode) {
+    /* mock mode: the buttons must not hit the network - show a short note */
+    showQStatus(L.mockNotSent, "warn");
+    return;
+  }
+
+  state.qInFlight = true;
+  syncQButtons();
+  const body = { conv: state.conv, promptId: p.id, requestId: newRequestId() };
+  if (p.kind === "form") body.index = p.index;
+  Object.assign(body, choice); /* exactly one of option | text | decision */
+
+  try {
+    const res = await fetch("/api/office/answer", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "content-type": "application/json",
+        /* D-2: initData in the header, never the URL */
+        "x-telegram-init-data": state.initData,
+      },
+      body: JSON.stringify(body),
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* non-JSON body */ }
+    state.qInFlight = false;
+    if (res.status === 200) {
+      haptic(true);
+      if (data.result === "next_field") {
+        /* keep the panel open; the re-poll repaints the next field */
+        pollNow();
+      } else {
+        /* "submitted" | "answered" */
+        state.qLocked = true;
+        syncQButtons();
+        showQStatus(L.answerSent, "ok");
+        state.qMode = "success";
+        scheduleQClose(700);
+        pollNow();
+      }
+    } else if (res.status === 409) {
+      /* stale - the re-poll repaints the current state */
+      haptic(false);
+      pollNow();
+    } else if (res.status === 403 && data.code === "writes_disabled") {
+      /* D-6: the server says writes are off - repaint read-only */
+      state.qForceReadOnly = true;
+      state.qKey = null; /* force a rebuild */
+      const d2 = deskById(state.panelDeskId);
+      if (d2 && d2.prompt) enterQuestionMode(d2);
+    } else {
+      /* 400/401/413/500 - the prompt may have vanished in a race */
+      haptic(false);
+      closePanel();
+      pollNow();
+    }
+  } catch {
+    state.qInFlight = false;
+    haptic(false);
+    closePanel();
+    pollNow();
+  }
+  syncQButtons();
 }
 
 /* ============================ hit-testing (5.4) ============================ */
