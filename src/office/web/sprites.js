@@ -644,7 +644,7 @@
    *   bot  (R5):   { x, y, frame, mode } — feet anchor, cycle frame, mode.
    * The BOT is drawn in its corridor band so it is occluded correctly:
    * 0 = behind the back row (incl. the coffee pose), 1 = between the rows,
-   * 2 = in front of the front row (waypoints only land on y 80/156/232). */
+   * 2 = in front of the front row (waypoints only land on y 80/196/288/330). */
   function drawRoom(ctx, view) {
     const { t, reduce, deskAt, more, wall, bot } = view;
     setFontReady(view.fontReady);
