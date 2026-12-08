@@ -9,9 +9,10 @@
  *     missionSince, lastError, errorDetail? }, desks: [...], more: number,
  *     canWrite }
  *
- * v2 (docs/sdd/office-interactions.md, task A1): desks may carry `activity`
- * (a running session's current activity label) and the wall may carry
- * `errorDetail` (the failed worker's name, time and lastResult tail);
+ * v2 (docs/sdd/office-interactions.md, tasks A1 + B1): desks may carry
+ * `activity` (a running session's current activity label) and the wall may
+ * carry `errorDetail` (the failed worker's name, time and lastResult tail);
+ * waiting desks may carry `prompt` (the pending form / permission question);
  * `canWrite` tells the app whether write endpoints are enabled. The app
  * treats every missing field as "not available", so old apps keep working
  * against a new server and vice versa.
@@ -52,9 +53,44 @@ export const DETAIL_CHARS = 200;
 export const ACTIVITY_CHARS = 80;
 /** v2 A5/D9: error details show the TAIL of the redacted lastResult, ≤ 300 chars. */
 export const ERROR_DETAIL_CHARS = 300;
+/** v2 B1: prompt bodies (form field title / option labels, permission text)
+ *  are cut to 600 chars for the answer panel. */
+export const PROMPT_CHARS = 600;
 
 /** The six desk statuses (spec R3.3). `WorkerStatus` maps 1:1 onto these. */
 export type DeskStatus = "idle" | "running" | "waiting" | "done" | "failed" | "stopped";
+
+/**
+ * v2 B1: the pending question of a `waiting` desk, ready for the answer
+ * panel (spec 4.B1 / 5.2). String fields are typed exactly as serialised.
+ *
+ * D3: a permission prompt never offers "always" in the room — the shape
+ * carries no options at all (once / reject are decided by the app later),
+ * so nothing option-like can leak into the snapshot.
+ */
+export interface OfficePromptField {
+  title: string;
+  /** Option list, serialised as `[{ i, label }]`. Absent when the field has
+   *  no options (custom answer only). */
+  options?: { i: number; label: string }[];
+  allowCustom: boolean;
+}
+
+export type OfficePrompt =
+  | {
+      id: string;
+      kind: "form";
+      field: OfficePromptField;
+      /** Index of the field being asked (forms walk one field at a time). */
+      index: number;
+      /** Total number of fields in the form. */
+      total: number;
+    }
+  | {
+      id: string;
+      kind: "permission";
+      text: string;
+    };
 
 export interface Desk {
   /** Stable key so the app keeps each character at its desk across polls:
@@ -75,6 +111,10 @@ export interface Desk {
    *  on desks that are `running` and have a label in `OfficeState.activity`;
    *  absent otherwise (cleared when the turn ends). */
   activity?: string;
+  /** v2 B1: the pending form / permission, present ONLY on a `waiting`
+   *  desk that has one in `OfficeState.prompts`; absent otherwise. Every
+   *  string is redacted and cut to PROMPT_CHARS. */
+  prompt?: OfficePrompt;
 }
 
 export interface OfficeSnapshot {
@@ -121,6 +161,10 @@ export interface OfficeState {
    *  tool events, cleared on turn end — task A2). Displayed only while the
    *  desk is running. */
   activity?: Readonly<Record<ConvKey, string>>;
+  /** v2 B1: pending form / permission per conv (from the bot's
+   *  `questionForms` / permission map — wired in task B3). Surfaced only on
+   *  the matching desk when it is `waiting`. */
+  prompts?: Readonly<Record<ConvKey, OfficePrompt>>;
 }
 
 /** Server-side options for buildSnapshot (kept out of OfficeState: the
@@ -153,6 +197,8 @@ export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number,
   };
   const mgrActivity = mgrTurnStart != null ? detail(state.activity?.[convKey], ACTIVITY_CHARS) : null;
   if (mgrActivity) mgrDesk.activity = mgrActivity;
+  const mgrPrompt = mgrDesk.status === "waiting" ? redactPrompt(state.prompts?.[convKey]) : undefined;
+  if (mgrPrompt) mgrDesk.prompt = mgrPrompt;
   const desks: Desk[] = [mgrDesk];
 
   // One desk per worker of the conversation: every sibling conversation of
@@ -183,6 +229,11 @@ export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number,
     if (url) desk.topicUrl = url;
     const activity = status === "running" ? detail(state.activity?.[k], ACTIVITY_CHARS) : null;
     if (activity) desk.activity = activity;
+    // v2 B1: only WAITING desks surface a prompt, and only when the bot has
+    // one in state for that conv; running / done / failed / stopped / idle
+    // desks never carry one, even if state has a stale entry.
+    const prompt = status === "waiting" ? redactPrompt(state.prompts?.[k]) : undefined;
+    if (prompt) desk.prompt = prompt;
     desks.push(desk);
   }
 
@@ -281,6 +332,32 @@ function detailTail(s: string | undefined, cap: number = DETAIL_CHARS): string |
   if (!s) return null;
   const r = redactSecrets(s);
   return r.length > cap ? r.slice(-cap) : r;
+}
+
+/**
+ * v2 B1: redact every string of a pending prompt, then cut each to
+ * PROMPT_CHARS — same redact-BEFORE-cut order as detail(), so a secret
+ * straddling the 600-char boundary cannot survive as a raw fragment.
+ * Returns undefined when there is nothing to surface (missing entry).
+ */
+function redactPrompt(p: OfficePrompt | undefined): OfficePrompt | undefined {
+  if (!p) return undefined;
+  const cut = (s: string): string => {
+    const r = redactSecrets(s);
+    return r.length > PROMPT_CHARS ? r.slice(0, PROMPT_CHARS) : r;
+  };
+  if (p.kind === "permission") return { id: p.id, kind: "permission", text: cut(p.text) };
+  return {
+    id: p.id,
+    kind: "form",
+    index: p.index,
+    total: p.total,
+    field: {
+      title: cut(p.field.title),
+      ...(p.field.options ? { options: p.field.options.map((o) => ({ i: o.i, label: cut(o.label) })) } : {}),
+      allowCustom: p.field.allowCustom,
+    },
+  };
 }
 
 /**
