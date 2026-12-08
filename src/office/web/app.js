@@ -67,9 +67,11 @@ function parseInitData(raw) {
   try {
     const p = new URLSearchParams(raw);
     const dec = (v) => (v ? JSON.parse(atob(v)) : null);
-    return { user: dec(p.get("user")), chat: dec(p.get("chat")) };
+    /* raw = the full flat param map (signature, chat_type, chat_instance,
+     * auth_date, …) — the diagnostics panel reads it. */
+    return { raw: p, user: dec(p.get("user")), chat: dec(p.get("chat")) };
   } catch {
-    return { user: null, chat: null };
+    return { raw: null, user: null, chat: null };
   }
 }
 
@@ -82,6 +84,7 @@ const state = {
   snapshot: null,
   etag: "",
   online: true,
+  lastPoll: "-",
   backoff: POLL_MS,
   slotAssign: new Map(), /* desk id -> slot 0..7, stable across polls (5.2) */
   doneAt: new Map(),     /* desk id -> ms time of the "done" transition */
@@ -106,13 +109,22 @@ function resolveStartParam(p) {
   if (d) return d;
   return /^-?\d+(:\d+)?$/.test(p) ? p : "";
 }
+/* Which source supplied the conv key — surfaced in the diagnostics panel
+ * (ⓘ button or ?debug=1) so a live entry point can be verified on-device. */
+let convSource = 'none (sentinel "0")';
+let convRaw = "";
+function convPick(source, raw, value) {
+  if (value) { convSource = source; convRaw = String(raw == null ? "" : raw); return value; }
+  return "";
+}
 state.conv =
-  resolveStartParam(tg && tg.startParam) ||
+  convPick("sdk.start_param", tg && tg.startParam, resolveStartParam(tg && tg.startParam)) ||
   /* desktop: Telegram opens the app in a plain browser (no window.Telegram),
    * so the start param only exists as the ?startapp= URL parameter. */
-  resolveStartParam(params.get("startapp")) ||
-  params.get("conv") ||
-  (parsedInitData.chat && parsedInitData.chat.id != null ? String(parsedInitData.chat.id) : "") ||
+  convPick("url.?startapp", params.get("startapp"), resolveStartParam(params.get("startapp"))) ||
+  convPick("url.?conv", params.get("conv"), params.get("conv")) ||
+  convPick("initData.chat.id", parsedInitData.chat && parsedInitData.chat.id != null ? String(parsedInitData.chat.id) : "",
+    parsedInitData.chat && parsedInitData.chat.id != null ? String(parsedInitData.chat.id) : "") ||
   "0";
 
 const lang = detectLang(parsedInitData.user);
@@ -389,12 +401,14 @@ async function poll() {
       if (res.status === 304) {
         /* unchanged — keep the current snapshot, reset the backoff */
         state.online = true;
+        state.lastPoll = "304 unchanged";
         state.backoff = POLL_MS;
       } else if (res.ok) {
         const et = res.headers.get("ETag");
         if (et) state.etag = et;
         const snap = await res.json();
         state.online = true;
+        state.lastPoll = "200 ok";
         state.backoff = POLL_MS;
         applySnapshot(snap);
       } else {
@@ -417,6 +431,7 @@ async function poll() {
 
 function failPoll(reason) {
   state.online = false;
+  state.lastPoll = "fail: " + reason;
   state.offlineReason = reason || "";
   state.backoff = Math.min(MAX_BACKOFF_MS, (state.backoff || POLL_MS) * 2);
 }
@@ -426,6 +441,50 @@ function schedulePoll(delay) {
   if (document.visibilityState !== "visible") return;
   pollTimer = setTimeout(poll, delay);
 }
+
+/* ============================ diagnostics panel =============================
+ * What did the entry point hand us? conv source, Telegram SDK presence,
+ * initData presence/signature, last poll outcome — for verifying live launch
+ * paths on-device (ⓘ button, or ?debug=1). DOM + textContent only (R7: no
+ * inline scripts, no innerHTML from the network). */
+const diag = (function buildDiag() {
+  const el = $("diag");
+  const btn = $("diag-btn");
+  if (!el || !btn) return { open: () => {}, close: () => {} };
+  const rows = [
+    ["conv (sent)", () => state.conv || "-"],
+    ["conv source", () => convSource + (convRaw ? "  raw=" + convRaw.slice(0, 48) : "")],
+    ["Telegram SDK", () => (tg ? "present (" + (tg.platform || "unknown") + ")" : "absent (plain browser)")],
+    ["initData", () => (state.initData ? "present (" + state.initData.length + " chars)" : "absent")],
+    ["signature", () => {
+      const r = parsedInitData.raw;
+      if (!r) return "n/a";
+      return r.get("signature") ? "ed25519" : r.get("hash") ? "hmac-sha256" : "none";
+    }],
+    ["user id", () => (parsedInitData.user && parsedInitData.user.id != null ? String(parsedInitData.user.id) : "-")],
+    ["chat_type", () => (parsedInitData.raw && parsedInitData.raw.get("chat_type")) || "-"],
+    ["chat_instance", () => {
+      const c = parsedInitData.raw && parsedInitData.raw.get("chat_instance");
+      return c ? c.slice(0, 24) + "…" : "-";
+    }],
+    ["url", () => location.href.slice(0, 90)],
+    ["last poll", () => state.lastPoll || "-"],
+  ];
+  const cells = rows.map(([label, get]) => {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    el.appendChild(dt);
+    el.appendChild(dd);
+    return { dd, get };
+  });
+  const refresh = () => cells.forEach((c) => { c.dd.textContent = String(c.get()); });
+  const open = () => { refresh(); el.hidden = false; };
+  const close = () => { el.hidden = true; };
+  btn.addEventListener("click", () => (el.hidden ? open() : close()));
+  return { open, close };
+})();
+if (params.get("debug")) diag.open();
 
 document.addEventListener("visibilitychange", () => {
   clearTimeout(pollTimer);
