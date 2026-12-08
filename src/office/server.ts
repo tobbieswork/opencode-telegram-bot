@@ -175,14 +175,27 @@ async function apiOffice(
   // 3. Ownership (5.5). Unknown conv (auth ok) → 404; known conv the user does
   //    not drive → 403.
   const state = opts.getOfficeState(conv);
-  const cs = state.convs[conv];
-  if (!cs) return send(404, JSON.stringify({ error: "unknown conv" }), JSON_CT);
+  let convKey: string = conv;
+  let cs = state.convs[conv];
+  // Forum-topic fallback: /office sent from a topic carries "-100…:<N>", but
+  // the chat's office lives on its root conversation. Same chat only.
+  if (!cs) {
+    const root = conv.split(":")[0];
+    if (root !== conv && state.convs[root]) {
+      convKey = root;
+      cs = state.convs[root];
+    }
+  }
+  if (!cs) {
+    audit({ action: "office_denied", userId: v.userId, chatId: conv, meta: { reason: "unknown_conv" } });
+    return send(404, JSON.stringify({ error: "unknown conv" }), JSON_CT);
+  }
   if (cs.createdBy !== v.userId && !singleManagerConv(state)) {
     audit({ action: "office_denied", userId: v.userId, chatId: conv, meta: { reason: "forbidden" } });
     return send(403, JSON.stringify({ error: "forbidden" }), JSON_CT);
   }
   // 4. Snapshot (R8.1: in-memory only) with an ETag (R8.2).
-  const body = JSON.stringify(buildSnapshot(state, conv, Date.now()));
+  const body = JSON.stringify(buildSnapshot(state, convKey, Date.now()));
   const etag = etagFor(body);
   if (req.headers["if-none-match"] === etag) return send(304, "", { etag });
   return send(200, body, { ...JSON_CT, etag });
