@@ -1182,6 +1182,11 @@ export class Orchestrator {
     }
     // Bind the session to this conv so relay + permission/form route here.
     this.h.st.set(conv, { sessionID, guided: true, lastRelayedTime: 1 });
+    // Office desk: WorkerInfo.task is normally Manager-spawn-only, so pin the
+    // schedule's prompt here — refreshed on every run (a prompt edit shows up)
+    // and back-filled for pre-existing sch- workers. The snapshot redacts +
+    // truncates it when serving (detail()).
+    if (state.worker) this.h.st.set(conv, { worker: { ...state.worker, task: sch.prompt } });
     await this.h.applyModelAndVariant(sessionID, this.h.st.get(conv));
     this.setStatus(conv, "running");
     await this.h.oc.prompt(sessionID, workerPreamble(name, sch.agent, this.langOf(chat)) + "\n\n" + sch.prompt);

@@ -543,6 +543,7 @@ const repo = join(tmp, "repo");
   await orch.runScheduled("7", sch); // run 2: its own timer armed now (80ms)
   await sleep(45); // run 1's timer would have fired by now (~80ms after run 1 started)
   check("stale timer of a finished run does not stop the next run", st.get("7:1").worker?.status === "running", String(st.get("7:1").worker?.status));
+  check("schedule run pins the prompt as worker.task (office desk)", st.get("7:1").worker?.task === "go", JSON.stringify(st.get("7:1").worker?.task));
   await sleep(80);
   check("the run's own timeout still stops a hung run", st.get("7:1").worker?.status === "stopped", String(st.get("7:1").worker?.status));
 }
