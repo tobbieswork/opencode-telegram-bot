@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addWorktree, removeWorktree } from "../src/worktree.js";
+import { addWorktree, removeWorktree, isForcePush } from "../src/worktree.js";
 
 const pexec = promisify(execFile);
 const git = (cwd: string, args: string[]) =>
@@ -33,6 +33,20 @@ function check(name: string, cond: boolean, detail?: string): void {
 }
 
 async function main(): Promise<void> {
+  // ── isForcePush: bot-side force-push guardrail (pure, no repo needed) ──────
+  check("isForcePush: --force detected", isForcePush(["push", "origin", "--force", "main"]) === true);
+  check("isForcePush: -f detected", isForcePush(["push", "-f", "origin", "main"]) === true);
+  check("isForcePush: --force-with-lease detected", isForcePush(["push", "origin", "--force-with-lease", "main"]) === true);
+  check("isForcePush: --force-with-lease=<ref> detected", isForcePush(["push", "origin", "--force-with-lease=origin/main", "main"]) === true);
+  check("isForcePush: + refspec detected", isForcePush(["push", "origin", "+HEAD:refs/heads/main"]) === true);
+  check("isForcePush: global -C flag form detected", isForcePush(["-C", "/repo", "push", "-f", "origin", "main"]) === true);
+  check("isForcePush: global -c flag form detected", isForcePush(["-c", "advice.push=false", "push", "origin", "--force", "main"]) === true);
+  check("isForcePush: plain spec push allowed", isForcePush(["push", "origin", "HEAD:refs/heads/spec/x"]) === false);
+  check("isForcePush: branch --delete allowed", isForcePush(["push", "origin", "--delete", "spec/x"]) === false);
+  check("isForcePush: worktree remove --force is not a push", isForcePush(["worktree", "remove", "--force", "/tmp/wt"]) === false);
+  check("isForcePush: add -f is not a push", isForcePush(["add", "-f", "file.txt"]) === false);
+  check("isForcePush: non-array input is false", isForcePush(null as unknown as string[]) === false);
+
   const base = mkdtempSync(join(tmpdir(), "tg-worktree-"));
   const repo = join(base, "repo");
   try {
