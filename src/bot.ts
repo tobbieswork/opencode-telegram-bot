@@ -2117,6 +2117,66 @@ export class Bot {
     return { result: !after ? "submitted" : after.index > before ? "next_field" : "answered" };
   }
 
+  /**
+   * C2 (docs/sdd/office-interactions.md): apply a task handed to the Manager
+   * from the office room through the EXACT entry point a message typed straight
+   * into the Manager chat uses (spec C4 / 5.4 — no logic copied).
+   *
+   * 1. Post a SILENT echo in the Manager chat FIRST (D1: the chat stays the
+   *    record; 5.5: `disable_notification` by default) — the vi/en label via
+   *    tr() (D-5) plus the text REDACTED and cut to 500 units for the echo
+   *    only. Sent as plain text (parse_mode omitted) so the user's task content
+   *    is shown verbatim and never HTML-parsed. The echo's message id is kept.
+   * 2. Hand the FULL (un-truncated, un-redacted) text to
+   *    `Orchestrator.promptManager` — the same entry a typed message uses, so
+   *    the language/suggest/style pins, notes, budget and the `prompt_manager`
+   *    audit behave identically. No pin/budget/audit logic is copied here.
+   *
+   * Busy handling (D5: queue it, same as busyMode "queue"):
+   *   - Manager already busy on arrival → enqueue directly and report
+   *     `{ result: "queued", position }`.
+   *   - Idle on arrival, but a turn starts in the race window before
+   *     promptManager runs → promptManager's busy branch already enqueued it;
+   *     detect via `queue.size` and report "queued".
+   *   - Idle and the turn actually started → `{ result: "sent" }`.
+   *   - Busy, but busyMode did not enqueue it (ask/off) → throw (an honest 500;
+   *     the user sees the normal busy reply in chat, the app re-polls).
+   *
+   * Position convention: 1-BASED — the value QueueStore.push returns (the count
+   * including the new item, so the first enqueued task is position 1). That is
+   * the SAME number the chat busy reply renders as "position #N", so the office
+   * and the chat agree. (The task brief described this as 0-based; the shipped
+   * QueueStore is 1-based — see test-queue — so the bridge reports 1-based.)
+   *
+   * The echo is posted in EVERY case (the chat stays the record). Throws:
+   * "office task: queue full" (the cap is reached) or "office task: manager
+   * busy" (busyMode did not queue it) — the server turns either into a 500 and
+   * the app re-polls.
+   */
+  public async officeTask(conv: ConvKey, text: string): Promise<{ result: "sent" | "queued"; position?: number }> {
+    const createdBy = this.st.peek(conv)?.createdBy;
+    const lang = this.userPrefs.getLang(createdBy ?? "");
+    // 1. The silent echo FIRST. Redacted + cut to 500 for the echo only — the
+    //    full text still goes to promptManager. UTF-16 slice (cheap); a
+    //    multi-code-unit char straddling unit 500 may be split, a cosmetic edge
+    //    in a redacted preview. Plain text: the task content is never HTML.
+    const echo = tr(lang, "🏢 Từ văn phòng: ", "🏢 From the office: ") + redactSecrets(text.slice(0, 500));
+    const echoMessageId = await this.tg.sendMessageId(conv, echo, { parse_mode: undefined, disable_notification: true });
+    // 2. The SAME entry point a typed message uses.
+    if (this.orch.isManagerBusy(conv)) {
+      const userId = createdBy != null ? String(createdBy) : undefined;
+      const r = this.queue.push(conv, { text, senderId: userId });
+      if (!r.ok) throw new Error("office task: queue full");
+      audit({ action: "queue_add", chatId: conv, userId, meta: { textLen: text.length, queuedCount: r.position, manager: true, office: true } });
+      return { result: "queued", position: r.position };
+    }
+    await this.orch.promptManager(conv, text, echoMessageId, lang);
+    // Classify the outcome of the shared entry point:
+    if (this.orch.isManagerBusy(conv)) return { result: "sent" }; // the turn started
+    if (this.queue.size(conv) > 0) return { result: "queued", position: this.queue.size(conv) }; // race: promptManager's busy branch enqueued it
+    throw new Error("office task: manager busy"); // busy branch ran without enqueuing (busyMode ask/off)
+  }
+
   /** One OpenCode tool event → update the activity line (no-op when disabled). */
   private onToolEvent(t: string, d: any): void {
     if (!this.cfg.activity) return;
