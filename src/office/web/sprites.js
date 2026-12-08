@@ -204,14 +204,18 @@
     { x: 48,  w: 56, label: "AGENTS",     real: "agents",  tint: "#0f2430", fg: "#5cd6e8", fgDim: "#2a7d92" },
     { x: 113, w: 56, label: "MISSION",    real: "mission", tint: "#12351f", fg: "#3fae67", fgDim: "#1d6b3a" },
     { x: 178, w: 56, label: "LAST ERROR", real: "lasterr", tint: "#2e1512", fg: "#d66a5a", fgDim: "#8a3a30" },
-    { x: 243, w: 40, label: "VOYAGER",    tint: "#12351f", fg: "#3fae67", fgDim: "#1d6b3a" },
+    /* C1: "+ New task" whiteboard — the first free (decorative) wall slot,
+     * repurposed from VOYAGER. Real + tappable like LAST ERROR (A3 pattern);
+     * drawn only while canWrite (D-6), in drawWhiteboard(). */
+    { x: 243, w: 40, label: "+ NEW TASK", real: "taskbox", tint: "#eef2fa", fg: "#1d2537", fgDim: "#5a6b95" },
     { x: 292, w: 40, label: "ISS",        tint: "#101f38", fg: "#5c8ce0", fgDim: "#2f4c85" },
     { x: 341, w: 40, label: "COMMS",      tint: "#2e2410", fg: "#d9a13c", fgDim: "#8a6a25" },
   ];
 
-  /* Tappable wall screens (A3/D9): the 2px frame rect of each REAL screen.
-   * Only LAST ERROR opens a panel (in app.js); the others are decorative
-   * (R6.3) and tapping them just closes any open panel. */
+  /* Tappable wall screens (A3/D9, C1): the 2px frame rect of each REAL
+   * screen. LAST ERROR opens the error panel (app.js); the TASKBOX whiteboard
+   * opens the task box (C1, only while canWrite); the other real screens are
+   * display-only (R6.3) and tapping them just closes any open panel. */
   const WALL_HITS = WALL_SCREENS.filter((s) => s.real).map((s) => ({
     real: s.real, x: s.x - 2, y: 10, w: s.w + 4, h: 44,
   }));
@@ -244,15 +248,41 @@
     }
   }
 
-  function drawWall(ctx, t, reduce, wall) {
+  /* C1: the "+ New task" whiteboard (repurposes the decorative VOYAGER wall
+   * slot). A white CTA surface, deliberately distinct from the dark monitor
+   * screens: metal frame, white board, a 3x5 "+ NEW TASK" label, faint note
+   * lines and a marker tray. It carries NO snapshot data (R6.3) - it is a
+   * pure tap target that opens the task box (app.js). Drawn only while
+   * canWrite (D-6). Frame/inner rects match the other wall screens:
+   * frame (x0-2, 10, iw+4, 44), surface (x0, 12, iw, 40). */
+  function drawWhiteboard(ctx, x0, iw) {
+    px(ctx, x0 - 2, 10, iw + 4, 44, "#8fa0c7");   /* metal frame (2px) */
+    px(ctx, x0 - 1, 11, iw + 2, 42, "#5a6b95");
+    px(ctx, x0, 12, iw, 40, "#eef2fa");           /* white board */
+    const label = "+ NEW TASK";
+    const lw = Math.max(0, label.length * 4 - 1);
+    drawBitmapText(ctx, label, x0 + ((iw - lw) >> 1), 20, "#1d2537", 1);
+    px(ctx, x0 + 5, 32, iw - 10, 1, "#b9c6e0");   /* faint note lines */
+    px(ctx, x0 + 5, 38, iw - 14, 1, "#b9c6e0");
+    px(ctx, x0 + 2, 48, iw - 4, 2, "#5a6b95");    /* marker tray */
+    px(ctx, x0 + 8, 47, 6, 1, "#d63a3f");        /* a marker resting on it */
+  }
+
+  function drawWall(ctx, t, reduce, wall, canWrite) {
     px(ctx, 0, 0, W, WALL_H, PALETTE.wall);
     px(ctx, 0, 0, W, 2, PALETTE.wallTrim);
     px(ctx, 0, WALL_H - 4, W, 4, PALETTE.base);
     for (let x = 64; x < W; x += 64) px(ctx, x, 2, 1, WALL_H - 6, PALETTE.wallTrim);
 
-    /* Wall screens: 3 real (R6.1) + 3 decorative fake loops (R6.2). */
+    /* Wall screens: 3 real (R6.1) + the taskbox whiteboard (C1) + 2
+     * decorative fake loops (R6.2). */
     for (const s of WALL_SCREENS) {
       const x0 = s.x, iw = s.w;
+      if (s.real === "taskbox") {
+        /* C1/D-6: the whiteboard is drawn only while writes are enabled. */
+        if (canWrite) drawWhiteboard(ctx, x0, iw);
+        continue;
+      }
       px(ctx, x0 - 2, 10, iw + 4, 44, PALETTE.frameDim);
       px(ctx, x0, 12, iw, 40, s.tint);
       const lw = Math.max(0, s.label.length * 4 - 1);
@@ -694,19 +724,20 @@
   }
 
   /* ---- the whole room, one pass per frame (5.4: 8 fps, throttled in app) ----
-   * view: { t, reduce, fontReady, deskAt[8], more, wall, bot }
+   * view: { t, reduce, fontReady, deskAt[8], more, wall, bot, canWrite }
    *   wall (R6.1): { agentsOn, agentsRunning, missionSince, lastError, now }
    *   bot  (R5):   { x, y, frame, mode } — feet anchor, cycle frame, mode.
+   *   canWrite (D-6): gates the "+ New task" whiteboard (C1).
    * The BOT is drawn in its corridor band so it is occluded correctly:
    * 0 = behind the back row (incl. the coffee pose), 1 = between the rows,
    * 2 = in front of the front row (waypoints only land on y 80/196/288/330). */
   function drawRoom(ctx, view) {
-    const { t, reduce, deskAt, more, wall, bot } = view;
+    const { t, reduce, deskAt, more, wall, bot, canWrite } = view;
     setFontReady(view.fontReady);
     px(ctx, 0, 0, W, H, PALETTE.roomBg);
     drawFloor(ctx);
     drawCarpets(ctx);
-    drawWall(ctx, t, reduce, wall);
+    drawWall(ctx, t, reduce, wall, canWrite);
     drawEdgePlants(ctx, t, reduce);
     const band = bot ? (bot.y < ROW_Y[0] + 20 ? 0 : bot.y < ROW_Y[1] + 20 ? 1 : 2) : -1;
     if (band === 0) drawBot(ctx, bot, t, reduce);

@@ -19,10 +19,12 @@
  * network. ?mock=question and ?mock=question-ro add two waiting desks
  * carrying prompts (a form: 2 options + custom, field 1/2; and a
  * permission) so the answer panel can be reviewed; question-ro flips
- * canWrite off (read-only panel). In mock mode the answer buttons show
- * a short "mock" note instead of POSTing. See the clearly-marked block
- * below; it is unreachable from the real data path (which only runs when
- * ?mock= is absent).
+ * canWrite off (read-only panel). ?mock=task and ?mock=task-ro review the
+ * C3 whiteboard + "Give a task" button: the Manager sits under the
+ * whiteboard wall slot, canWrite on (task) / off (task-ro); in mock mode
+ * the send button shows a short "mock" note instead of POSTing. See the
+ * clearly-marked block below; it is unreachable from the real data path
+ * (which only runs when ?mock= is absent).
  */
 "use strict";
 
@@ -46,6 +48,15 @@ const LABELS = {
     readOnly: "chỉ đọc",
     answerSent: "Đã gửi câu trả lời",
     mockNotSent: "Mô phỏng — không gửi",
+    giveTask: "Giao việc",
+    newTask: "Việc mới",
+    taskPlaceholder: "Mô tả việc cần làm…",
+    chars: "ký tự",
+    sent: "Đã gửi",
+    queuedPos: "Đang chờ, vị trí",
+    cancel: "Huỷ",
+    confirmTask: "Gửi việc này cho Manager?",
+    rateLimit: "Thử lại sau",
   },
   en: {
     idle: "Idle", running: "Running", waiting: "Waiting",
@@ -65,6 +76,15 @@ const LABELS = {
     readOnly: "read-only",
     answerSent: "Answer sent",
     mockNotSent: "Mock — nothing sent",
+    giveTask: "Give a task",
+    newTask: "New task",
+    taskPlaceholder: "Describe the task…",
+    chars: "chars",
+    sent: "Sent",
+    queuedPos: "Queued, position",
+    cancel: "Cancel",
+    confirmTask: "Send this task to the Manager?",
+    rateLimit: "Try again in",
   },
 };
 
@@ -128,9 +148,15 @@ const state = {
   qInFlight: false,        /* an answer POST is in flight */
   qLocked: false,          /* buttons locked (after success, before close) */
   qGuardUntil: 0,          /* 300 ms accidental-tap guard expiry (ms) */
-  qForceReadOnly: false,   /* set after a 403 writes_disabled (D-6) */
+  qForceReadOnly: false,   /* set after a 403 writes_disabled (D-6); also
+                              hides the whiteboard + "Give a task" (C1) */
   qCloseTimer: null,       /* auto-close timer (answered / success) */
   pendingPoll: false,      /* re-poll once the in-flight poll ends (B4) */
+  /* C3: task box (give the Manager a task) state */
+  taskboxOpen: false,      /* the modal overlay is showing */
+  tbInFlight: false,       /* a task POST is in flight */
+  tbLocked: false,         /* controls locked (after a 200, before close) */
+  tbCloseTimer: null,      /* auto-close timer after a successful send */
   errorPanel: null,     /* A5: { name, at, text } while the LAST ERROR panel is open */
   bubbleSeen: new Map(), /* A3: desk id -> activity text already faded in (reset on change) */
   reduceMotion: false,
@@ -378,6 +404,13 @@ function buildMockSnapshot(mode) {
     pm.prompt = { id: "perm_mock1", kind: "permission", text: "Allow this tool to run: rm -rf build/" };
     desks = [mgr, f, pm];
     more = 0;
+  } else if (mode === "task" || mode === "task-ro") {
+    /* C3: review the whiteboard + "Give a task". The Manager is the 3rd
+     * desk (slot 2, x0=200) so the whiteboard wall slot (x243) hangs right
+     * above its desk; one running worker parks the BOT at the coffee
+     * machine for a livelier frame. */
+    desks = [worker(0, "running"), worker(1, "idle"), mgr, worker(2, "idle")];
+    more = 0;
   } else if (mode === "manager-only") {
     desks = [mgr]; more = 0;
   } else if (mode === "mission") {
@@ -401,9 +434,10 @@ function buildMockSnapshot(mode) {
     version: 2,
     now,
     bot: { busy: running > 0 },
-    /* B4: the question mock is writable so the answer buttons render;
-     * every other mock stays read-only (D-6). */
-    canWrite: mode === "question",
+    /* B4/C3: the question and task mocks are writable so the answer
+     * buttons / whiteboard / "Give a task" render; every other mock stays
+     * read-only (D-6). */
+    canWrite: mode === "question" || mode === "task",
     wall: {
       agentsOn: desks.length,
       agentsRunning: running,
@@ -605,7 +639,7 @@ const pName = $("p-name"), pStatus = $("p-status"), pTask = $("p-task"),
   pUpdated = $("p-updated"), pResult = $("p-result"), pOpen = $("p-open"),
   lTask = $("l-task"), lUpdated = $("l-updated"), lResult = $("l-result"),
   lActivity = $("l-activity"), pActivity = $("p-activity"), pErr = $("p-err"),
-  pRows = $("p-rows"), pQuestion = $("p-question");
+  pRows = $("p-rows"), pQuestion = $("p-question"), pTaskbox = $("p-taskbox");
 
 function fmtHMS(ms) {
   /* HH:MM:SS, local time, from a ms epoch (errorDetail.at) */
@@ -668,6 +702,7 @@ function refreshErrorPanel() {
     pErr.hidden = true;
   }
   pOpen.hidden = true;
+  pTaskbox.hidden = true;
   pRows.hidden = false;
   resetQuestion();
 }
@@ -713,9 +748,22 @@ function enterNormalMode(d) {
   pUpdated.textContent = d.updatedAt != null ? timeAgo(effNow() - d.updatedAt) : L.empty;
   pQuestion.hidden = true;
   state.qMode = "none";
+  /* C1: the Manager desk gets a "Give a task" button while writes are
+   * enabled (D-6); it opens the same task box as the whiteboard. */
+  const isMgr = d.kind === "manager";
+  if (isMgr && effectiveCanWrite()) {
+    pTaskbox.hidden = false;
+    pTaskbox.textContent = L.giveTask;
+    pTaskbox.onclick = () => openTaskbox();
+  } else {
+    pTaskbox.hidden = true;
+    pTaskbox.onclick = null;
+  }
   /* ONE button (R4.2/R4.3 — read-only, no other controls): hidden when the
-   * desk has no topicUrl (5.2); disabled with a tooltip on desktop. */
-  if (d.topicUrl) {
+   * desk has no topicUrl (5.2); disabled with a tooltip on desktop. The
+   * Manager desk never carries a topicUrl, so the two buttons never show
+   * together. */
+  if (!isMgr && d.topicUrl) {
     pOpen.hidden = false;
     pOpen.textContent = L.openTopic;
     if (tg && typeof tg.openTelegramLink === "function") {
@@ -798,6 +846,7 @@ function enterQuestionMode(d) {
   clearQCloseTimer();
   pRows.hidden = true;
   pOpen.hidden = true;
+  pTaskbox.hidden = true;
   pQuestion.hidden = false;
   state.qLocked = false;
   const key = qKeyOf(d);
@@ -1019,6 +1068,156 @@ async function sendAnswer(choice) {
   syncQButtons();
 }
 
+/* ============================ task box (C1-C7) ============================
+ * Give the Manager a task from the room (spec C1-C8, D-2/D-5/D-6, 5.3/5.5).
+ * The box is a FIXED modal overlay (5.5: the in-app keyboard can scroll the
+ * canvas; a fixed overlay stays put). Opened from the whiteboard OR the
+ * Manager panel's "Give a task" button - both call openTaskbox(). While it
+ * is open the desk panel is left in place (visually behind the backdrop)
+ * and is NOT dismissed, so it is still there when the box closes; the
+ * document "tap outside" handler is suppressed meanwhile. Taps INSIDE the
+ * card must not dismiss it (stopPropagation), consistent with B4.
+ *
+ * Send (C3/D-2/5.3): Telegram's native showConfirm first when the SDK is
+ * present (D2; a plain desktop browser sends without an extra confirm),
+ * then POST /api/office/task with { conv, text, requestId } and the raw
+ * initData in the X-Telegram-Init-Data header. Results (C5): 200 sent ->
+ * "Sent" for ~1 s; 200 queued -> "Queued, position N" (1-based, as
+ * delivered) for ~1.5 s - both close the box and re-poll immediately;
+ * 429 -> the server's retry time, box stays open (the draft is kept);
+ * 403 writes_disabled -> hide whiteboard + button (D-6), close;
+ * 400/401/409/413/500 -> close + re-poll. Haptics: success on accepted,
+ * error on failure (B4's haptic()). Static DOM + textContent only (R7). */
+const tbEl = $("taskbox");
+const tbCard = tbEl && tbEl.querySelector(".tb-card");
+const tbText = $("tb-text");
+const tbCount = $("tb-count");
+const tbStatus = $("tb-status");
+const tbSend = $("tb-send");
+const tbCancel = $("tb-cancel");
+const tbCloseBtn = $("tb-close");
+
+function tbLen() { return Array.from(tbText.value).length; }
+function updateTbCount() {
+  if (!tbCount) return;
+  /* code points, the same unit the server counts (C2) */
+  tbCount.textContent = tbLen() + "/2000 " + L.chars;
+}
+function tbValid() { return tbText.value.trim().length > 0; } /* D6: >= 1 non-space char */
+function syncTbButtons() {
+  if (!tbSend) return;
+  tbSend.disabled = !state.taskboxOpen || state.tbInFlight || state.tbLocked || !tbValid();
+}
+function showTbStatus(msg, cls) {
+  if (!tbStatus) return;
+  tbStatus.textContent = msg;
+  tbStatus.className = "tb-status" + (cls ? " " + cls : "");
+}
+function openTaskbox() {
+  if (!state.taskboxOpen && !effectiveCanWrite()) return; /* D-6 */
+  state.taskboxOpen = true;
+  tbEl.hidden = false;
+  tbText.value = "";
+  updateTbCount();
+  showTbStatus("", "");
+  state.tbInFlight = false;
+  state.tbLocked = false;
+  if (state.tbCloseTimer) { clearTimeout(state.tbCloseTimer); state.tbCloseTimer = null; }
+  syncTbButtons();
+  /* focus after the box is visible, so the in-app keyboard can open */
+  requestAnimationFrame(() => { try { tbText.focus(); } catch { /* no-op */ } });
+}
+function closeTaskbox() {
+  state.taskboxOpen = false;
+  if (state.tbCloseTimer) { clearTimeout(state.tbCloseTimer); state.tbCloseTimer = null; }
+  state.tbInFlight = false;
+  state.tbLocked = false;
+  tbEl.hidden = true;
+}
+async function sendTask() {
+  if (state.tbInFlight || state.tbLocked) return;
+  const text = tbText.value;
+  if (!text.trim()) return; /* D6 */
+  if (state.mockMode) {
+    /* mock mode: no network - show a short note (B4 pattern) */
+    showTbStatus(L.mockNotSent, "warn");
+    return;
+  }
+  /* D2: Telegram's native confirm before a write; desktop has no SDK. */
+  if (tg && typeof tg.showConfirm === "function") {
+    let ok = false;
+    try { ok = await tg.showConfirm(L.confirmTask, L.send); } catch { ok = true; }
+    if (!ok) return;
+  }
+  state.tbInFlight = true;
+  syncTbButtons();
+  showTbStatus("", "");
+  const body = { conv: state.conv, text, requestId: newRequestId() };
+  try {
+    const res = await fetch("/api/office/task", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "content-type": "application/json",
+        /* D-2: initData in the header, never the URL */
+        "x-telegram-init-data": state.initData,
+      },
+      body: JSON.stringify(body),
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* non-JSON body */ }
+    state.tbInFlight = false;
+    if (res.status === 200) {
+      haptic(true);
+      state.tbLocked = true;
+      syncTbButtons();
+      if (data.result === "queued") {
+        showTbStatus(L.queuedPos + " " + (data.position != null ? data.position : 1), "ok");
+        state.tbCloseTimer = setTimeout(() => { closeTaskbox(); pollNow(); }, 1500);
+      } else {
+        showTbStatus(L.sent, "ok");
+        state.tbCloseTimer = setTimeout(() => { closeTaskbox(); pollNow(); }, 1000);
+      }
+    } else if (res.status === 429) {
+      /* C6: rate limited - keep the box open so the draft is not lost */
+      haptic(false);
+      const sec = data.retryAfterSec != null ? Math.ceil(data.retryAfterSec) : "";
+      showTbStatus(L.rateLimit + (sec !== "" ? " " + sec + "s" : ""), "warn");
+      syncTbButtons();
+    } else if (res.status === 403 && data.code === "writes_disabled") {
+      /* D-6: writes off - hide the whiteboard + button, close the box */
+      state.qForceReadOnly = true;
+      closeTaskbox();
+      if (state.panelDeskId) refreshPanel();
+    } else {
+      /* 400/401/409/413/500 - close + refresh */
+      haptic(false);
+      closeTaskbox();
+      pollNow();
+    }
+  } catch {
+    state.tbInFlight = false;
+    haptic(false);
+    closeTaskbox();
+    pollNow();
+  }
+  syncTbButtons();
+}
+/* Wiring: taps INSIDE the card never dismiss the box (B4 pattern); a tap on
+ * the backdrop (the overlay itself) closes it. */
+if (tbCard) tbCard.addEventListener("click", (e) => e.stopPropagation());
+if (tbEl) tbEl.addEventListener("click", (e) => { if (e.target === tbEl) closeTaskbox(); });
+if (tbCloseBtn) tbCloseBtn.addEventListener("click", (e) => { e.stopPropagation(); closeTaskbox(); });
+if (tbCancel) tbCancel.addEventListener("click", (e) => { e.stopPropagation(); closeTaskbox(); });
+if (tbSend) tbSend.addEventListener("click", (e) => { e.stopPropagation(); sendTask(); });
+if (tbText) tbText.addEventListener("input", () => { updateTbCount(); syncTbButtons(); });
+/* Static labels, once (R7: textContent only); app language is fixed at load. */
+if (tbText) tbText.placeholder = L.taskPlaceholder;
+if (tbCancel) tbCancel.textContent = L.cancel;
+if (tbSend) tbSend.textContent = L.send;
+if ($("tb-title")) $("tb-title").textContent = L.newTask;
+updateTbCount();
+
 /* ============================ hit-testing (5.4) ============================ */
 canvas.addEventListener("click", (e) => {
   e.stopPropagation(); /* keep the document-level "tap outside" handler off */
@@ -1026,22 +1225,28 @@ canvas.addEventListener("click", (e) => {
   const x = (e.clientX - r.left) * SPRITES.W / r.width;
   const y = (e.clientY - r.top) * SPRITES.H / r.height;
   /* D9: the LAST ERROR wall screen is tappable when it carries an error.
-   * The other real screens are display-only (R6.3) — a tap on them is a
-   * tap-outside for the panel, like the floor. */
+   * C1: the "+ New task" whiteboard (taskbox) opens the task box while
+   * writes are enabled (D-6); when off it is not drawn, so the tap is a
+   * tap-outside. The other real screens are display-only (R6.3) — a tap on
+   * them is a tap-outside for the panel, like the floor. */
   const wall = state.snapshot && state.snapshot.wall;
-  if (wall && wall.lastError && SPRITES.WALL_HITS) {
+  if (SPRITES.WALL_HITS) {
     for (const h of SPRITES.WALL_HITS) {
       if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
-        if (h.real === "lasterr") {
+        if (h.real === "taskbox") {
+          if (effectiveCanWrite()) openTaskbox(); else closePanel();
+          return;
+        }
+        if (h.real === "lasterr" && wall && wall.lastError) {
           const det = wall.errorDetail;
           openErrorPanel({
             name: (det && det.name) || wall.lastError,
             at: det && det.at != null ? det.at : null,
             text: det && typeof det.text === "string" && det.text ? det.text : null,
           });
-        } else {
-          closePanel();
+          return;
         }
+        closePanel();
         return;
       }
     }
@@ -1060,6 +1265,7 @@ canvas.addEventListener("click", (e) => {
 });
 
 document.addEventListener("click", () => {
+  if (state.taskboxOpen) return; /* the modal overlay owns the screen */
   if (state.panelDeskId || state.errorPanel) closePanel(); /* tap outside */
 });
 
@@ -1123,6 +1329,9 @@ function frame(ts) {
       now: effNow(),
     } : null,
     bot,
+    /* C1/D-6: the "+ New task" whiteboard is drawn only while writes are
+     * enabled (the 403 force-readonly flag included). */
+    canWrite: effectiveCanWrite(),
   });
   if (state.panelDeskId) refreshPanelTimes();
 }
