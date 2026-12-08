@@ -121,6 +121,7 @@ async function main(): Promise<void> {
   const server = await startOfficeServer({
     port: 0, // ephemeral
     botToken: BOT_TOKEN,
+    botId: 123456789,
     allowedUserIds: [ALICE],
     getOfficeState: () => state,
   });
@@ -208,6 +209,16 @@ async function main(): Promise<void> {
       check("4: …and the snapshot is that conv's", snap3.desks.length === 1 && snap3.desks[0].id === "manager", JSON.stringify(snap3.desks));
       state.convs = realState;
       state.running = { "1234567": NOW - 5_000 };
+    }
+
+    // ── 4b. forum-topic fallback: "-100…:<N>" → root conv of the same chat ─
+    {
+      const r = await fetch(api({ conv: "1234567:42", initData: validInitData(ALICE) }));
+      const snap = JSON.parse(await r.text());
+      check("4b: topic conv falls back to the chat's root office (200)", r.status === 200, `status ${r.status}`);
+      check("4b: …serving the root conv's snapshot", snap.desks.some((d: { id: string }) => d.id === "manager"), JSON.stringify(snap.desks.map((d: { id: string }) => d.id)));
+      const r2 = await fetch(api({ conv: "9999999:42", initData: validInitData(ALICE) }));
+      check("4b: unknown chat's topic conv → still 404 (no cross-chat leak)", r2.status === 404, `status ${r2.status}`);
     }
 
     // ── 5. ETag: 200 → 304 with If-None-Match → state change → new ETag ───

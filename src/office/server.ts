@@ -40,7 +40,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { audit } from "../audit.js";
 import type { ConvKey } from "../conv.js";
@@ -76,8 +76,10 @@ const STUB_HTML = `<!doctype html>
 export interface OfficeServerOptions {
   /** Port to bind on 127.0.0.1 (R2.4). 0 = pick a free one. */
   port: number;
-  /** The bot token the initData is signed with (R2.2). */
+  /** The bot token the initData is signed with (R2.2, legacy HMAC path). */
   botToken: string;
+  /** The bot's numeric id (R2.2, Ed25519 signature path, Bot API ≥ 7.2). */
+  botId: number;
   /** Telegram user ids allowed in (R2.2). Empty = nobody gets in (fail closed). */
   allowedUserIds: readonly number[];
   /**
@@ -160,7 +162,7 @@ async function apiOffice(
 
   // 1. Signature (R2.2). The reason is a fixed string from auth.ts — safe to
   //    audit. Never the initData itself (R2.3).
-  const v = verifyInitData(initData, opts.botToken, Date.now(), MAX_AGE_SEC);
+  const v = verifyInitData(initData, opts.botToken, Date.now(), MAX_AGE_SEC, opts.botId);
   if (!v.ok) {
     audit({ action: "office_denied", chatId: conv, meta: { reason: v.reason } });
     return send(401, JSON.stringify({ error: v.reason }), JSON_CT);
@@ -173,14 +175,27 @@ async function apiOffice(
   // 3. Ownership (5.5). Unknown conv (auth ok) → 404; known conv the user does
   //    not drive → 403.
   const state = opts.getOfficeState(conv);
-  const cs = state.convs[conv];
-  if (!cs) return send(404, JSON.stringify({ error: "unknown conv" }), JSON_CT);
+  let convKey: string = conv;
+  let cs = state.convs[conv];
+  // Forum-topic fallback: /office sent from a topic carries "-100…:<N>", but
+  // the chat's office lives on its root conversation. Same chat only.
+  if (!cs) {
+    const root = conv.split(":")[0];
+    if (root !== conv && state.convs[root]) {
+      convKey = root;
+      cs = state.convs[root];
+    }
+  }
+  if (!cs) {
+    audit({ action: "office_denied", userId: v.userId, chatId: conv, meta: { reason: "unknown_conv" } });
+    return send(404, JSON.stringify({ error: "unknown conv" }), JSON_CT);
+  }
   if (cs.createdBy !== v.userId && !singleManagerConv(state)) {
     audit({ action: "office_denied", userId: v.userId, chatId: conv, meta: { reason: "forbidden" } });
     return send(403, JSON.stringify({ error: "forbidden" }), JSON_CT);
   }
   // 4. Snapshot (R8.1: in-memory only) with an ETag (R8.2).
-  const body = JSON.stringify(buildSnapshot(state, conv, Date.now()));
+  const body = JSON.stringify(buildSnapshot(state, convKey, Date.now()));
   const etag = etagFor(body);
   if (req.headers["if-none-match"] === etag) return send(304, "", { etag });
   return send(200, body, { ...JSON_CT, etag });

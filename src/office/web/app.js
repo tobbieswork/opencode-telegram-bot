@@ -108,6 +108,9 @@ function resolveStartParam(p) {
 }
 state.conv =
   resolveStartParam(tg && tg.startParam) ||
+  /* desktop: Telegram opens the app in a plain browser (no window.Telegram),
+   * so the start param only exists as the ?startapp= URL parameter. */
+  resolveStartParam(params.get("startapp")) ||
   params.get("conv") ||
   (parsedInitData.chat && parsedInitData.chat.id != null ? String(parsedInitData.chat.id) : "") ||
   "0";

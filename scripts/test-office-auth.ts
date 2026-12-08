@@ -174,6 +174,112 @@ const MAX_AGE = 3600; // R2.2: 1 hour
   check("non-number id rejected", isAllowedUser(NaN, allowed) === false);
 }
 
+
+// ── Ed25519 "signature" path (Bot API ≥ 7.2) ────────────────────────────────
+// Current Telegram clients sign initData with an Ed25519 `signature` over
+// `${botId}:WebAppData\n` + sorted params (excl. hash, signature), verified
+// against Telegram's public key. We sign with a synthetic keypair (hermetic)
+// and pin ONE real production vector captured from a live phone (2026-12-07).
+import { generateKeyPairSync, sign as ed25519Sign } from "node:crypto";
+
+const TEST_BOT_ID = 8635324226;
+const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+const TEST_PUB_HEX = publicKey
+  .export({ type: "spki", format: "der" })
+  .subarray(-32)
+  .toString("hex");
+
+/** Sign params per the third-party validation spec → base64url, no padding. */
+function edSign(params: Record<string, string>, botId: number = TEST_BOT_ID): string {
+  const dcs = Object.entries(params)
+    .map(([k, v]) => `${k}=${v}`)
+    .sort()
+    .join("\n");
+  const message = `${botId}:WebAppData\n${dcs}`;
+  const sig = ed25519Sign(null, Buffer.from(message, "utf8"), privateKey);
+  return sig.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+const ED_USER =
+  '{"id":1470953552,"first_name":"Tob","last_name":"","username":"tobbi3s","language_code":"en"}';
+const ED_PARAMS: Record<string, string> = {
+  auth_date: String(AUTH_DATE),
+  chat_instance: "-6771116949241494358",
+  chat_type: "supergroup",
+  start_param: "LTEwMDQ0OTU4MjA3MDY",
+  user: ED_USER,
+};
+
+function edRaw(params: Record<string, string>, sig: string): string {
+  return [
+    ...Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`),
+    `hash=${"0".repeat(64)}`, // ignored when signature is present
+    `signature=${sig}`,
+  ].join("&");
+}
+
+{
+  const sig = edSign(ED_PARAMS);
+  const r = verifyInitData(edRaw(ED_PARAMS, sig), BOT_TOKEN, NOW, MAX_AGE, TEST_BOT_ID, TEST_PUB_HEX);
+  check("ed25519 vector verifies", r.ok, JSON.stringify(r));
+  if (r.ok) {
+    check("ed25519 userId parsed", r.userId === 1470953552, String(r.userId));
+    check("ed25519 userName parsed", r.userName === "Tob", String(r.userName));
+  }
+
+  // Tampered value → bad signature.
+  const tampered = { ...ED_PARAMS, user: ED_USER.replace("1470953552", "1470953553") };
+  const rTampered = verifyInitData(edRaw(tampered, sig), BOT_TOKEN, NOW, MAX_AGE, TEST_BOT_ID, TEST_PUB_HEX);
+  check("ed25519 tampered value → bad_signature", !rTampered.ok && rTampered.reason === "bad_signature", JSON.stringify(rTampered));
+
+  // Same signature, wrong bot id (replay against another bot) → rejected.
+  const rWrongBot = verifyInitData(edRaw(ED_PARAMS, sig), BOT_TOKEN, NOW, MAX_AGE, TEST_BOT_ID + 1, TEST_PUB_HEX);
+  check("ed25519 wrong botId → bad_signature", !rWrongBot.ok && rWrongBot.reason === "bad_signature", JSON.stringify(rWrongBot));
+
+  // Malformed signature (not 64 bytes once decoded) → bad_signature.
+  const rMalformed = verifyInitData(edRaw(ED_PARAMS, "abc"), BOT_TOKEN, NOW, MAX_AGE, TEST_BOT_ID, TEST_PUB_HEX);
+  check("ed25519 malformed signature → bad_signature", !rMalformed.ok && rMalformed.reason === "bad_signature", JSON.stringify(rMalformed));
+
+  // `signature` present but the server was not given its bot id → fail closed.
+  const rNoBotId = verifyInitData(edRaw(ED_PARAMS, sig), BOT_TOKEN, NOW, MAX_AGE, undefined, TEST_PUB_HEX);
+  check("ed25519 without botId → no_bot_id (fail closed)", !rNoBotId.ok && rNoBotId.reason === "no_bot_id", JSON.stringify(rNoBotId));
+
+  // Expiry still enforced on the ed25519 path (auth_date 2 h old).
+  const rExpired = verifyInitData(edRaw(ED_PARAMS, sig), BOT_TOKEN, (AUTH_DATE + 7200) * 1000, MAX_AGE, TEST_BOT_ID, TEST_PUB_HEX);
+  check("ed25519 expired auth_date → expired", !rExpired.ok && rExpired.reason === "expired", JSON.stringify(rExpired));
+
+  // A `signature` from the WRONG key (another bot's app) → bad_signature.
+  const other = generateKeyPairSync("ed25519");
+  const otherSig = ed25519Sign(
+    null,
+    Buffer.from(`${TEST_BOT_ID}:WebAppData\n${Object.entries(ED_PARAMS).map(([k, v]) => `${k}=${v}`).sort().join("\n")}`, "utf8"),
+    other.privateKey
+  ).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const rOtherKey = verifyInitData(edRaw(ED_PARAMS, otherSig), BOT_TOKEN, NOW, MAX_AGE, TEST_BOT_ID, TEST_PUB_HEX);
+  check("ed25519 signature from another key → bad_signature", !rOtherKey.ok && rOtherKey.reason === "bad_signature", JSON.stringify(rOtherKey));
+}
+
+// Real production regression vector: initData captured from a live iPhone
+// (Telegram, 2026-12-07), verified against Telegram's PRODUCTION public key.
+// Verification-only — no signing required, so this stays valid forever and
+// pins the exact wire format of the current client generation.
+{
+  const REAL = new URLSearchParams({
+    auth_date: "1796656675",
+    chat_instance: "-6771116949241494358",
+    chat_type: "supergroup",
+    start_param: "LTEwMDQ0OTU4MjA3MDY",
+    user: '{"id":1470953552,"first_name":"Tob","last_name":"","username":"tobbi3s","language_code":"en","allows_write_to_pm":true,"photo_url":"https:\\/\\/t.me\\/i\\/userpic\\/320\\/CQOmxTAjw06LCypBr1-zp-kkoQ0bOdkdWFGDZJv6Ams.svg"}',
+    hash: "d8c9661000426cc05d0448a270b620e417b2218c46296bc5494364d87a2b79cf",
+    signature: "zMe84KrgNgtZMqFTVITiq_CErRQANvNslUSiMt_quFecYf3vcy2hmAr-1e2X-6wctVW97tXlP9wtPWXdXnvACg",
+  }).toString();
+  const r = verifyInitData(REAL, BOT_TOKEN, 1796656675 * 1000 + 60_000, MAX_AGE, TEST_BOT_ID);
+  check("real Telegram production initData verifies", r.ok, JSON.stringify(r));
+  if (r.ok) {
+    check("real vector userId", r.userId === 1470953552, String(r.userId));
+  }
+}
+
 if (failures > 0) {
   console.error(`\n${failures} failure(s)`);
   process.exit(1);
