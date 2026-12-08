@@ -5,7 +5,7 @@
  *
  * Run:  npx tsx scripts/test-office-snapshot.ts
  */
-import { buildSnapshot, DESK_CAP, SESSION_CAP, DETAIL_CHARS, type OfficeState, type OfficeSnapshot, type Desk } from "../src/office/snapshot.js";
+import { buildSnapshot, DESK_CAP, SESSION_CAP, DETAIL_CHARS, PROMPT_CHARS, type OfficeState, type OfficeSnapshot, type Desk, type OfficePrompt } from "../src/office/snapshot.js";
 import type { StateMap, WorkerInfo, WorkerStatus } from "../src/state.js";
 
 const NOW = 1_765_100_000_000;
@@ -386,6 +386,129 @@ function mkWorker(name: string, status: WorkerStatus, updatedAt: number, extra: 
   // No failed worker → no errorDetail at all.
   const snap3 = buildSnapshot({ convs: { [convKey]: { manager: true } }, running: {} }, convKey, NOW);
   check("v2: no errorDetail without a failed worker", snap3.wall.errorDetail == null, JSON.stringify(snap3.wall));
+}
+
+// ── 16. v2: desk prompt (office-interactions spec, task B1 / D3) ───────────
+{
+  // (a) Form prompt: exact spec shape — index/total at the PROMPT level,
+  // options [{ i, label }] INSIDE field, allowCustom at the field level.
+  const convKey = "-1002222222222";
+  const form: OfficePrompt = {
+    id: "frm_123",
+    kind: "form",
+    index: 0,
+    total: 2,
+    field: { title: "Which DB?", options: [{ i: 0, label: "Postgres" }, { i: 1, label: "SQLite" }], allowCustom: true },
+  };
+  const convs: StateMap = {
+    [convKey]: { manager: true },
+    [`${convKey}:1`]: { worker: mkWorker("asker", "waiting", NOW - 100) },
+  };
+  const snap = buildSnapshot({ convs, running: {}, prompts: { [`${convKey}:1`]: form } }, convKey, NOW);
+  const d = snap.desks.find((x) => x.id === "w:asker")!;
+  const expected = {
+    id: "w:asker",
+    kind: "worker",
+    name: "asker",
+    status: "waiting",
+    updatedAt: NOW - 100,
+    task: null,
+    lastResult: null,
+    prompt: {
+      id: "frm_123",
+      kind: "form",
+      index: 0,
+      total: 2,
+      field: { title: "Which DB?", options: [{ i: 0, label: "Postgres" }, { i: 1, label: "SQLite" }], allowCustom: true },
+    },
+  };
+  check("prompt: form serialized with the exact spec shape", JSON.stringify(d) === JSON.stringify(expected), JSON.stringify(d));
+
+  // (b) Multi-field form: index 1 of 3.
+  const formMid: OfficePrompt = { id: "frm_9", kind: "form", index: 1, total: 3, field: { title: "Field B", options: [{ i: 0, label: "A" }], allowCustom: false } };
+  const convsB: StateMap = { [convKey]: { manager: true }, [`${convKey}:11`]: { worker: mkWorker("mid", "waiting", NOW - 90) } };
+  const snapB = buildSnapshot({ convs: convsB, running: {}, prompts: { [`${convKey}:11`]: formMid } }, convKey, NOW);
+  const dB = snapB.desks.find((x) => x.id === "w:mid")!;
+  check("prompt: multi-field index survives (index 1, total 3)", dB.prompt?.kind === "form" && dB.prompt.index === 1 && dB.prompt.total === 3, JSON.stringify(dB.prompt));
+
+  // (c) allowCustom: false is serialized (not omitted); true covered above.
+  check("prompt: allowCustom false serialized explicitly", JSON.stringify(dB.prompt).includes('"allowCustom":false'), JSON.stringify(dB.prompt));
+
+  // (d) Permission prompt: exactly { id, kind, text }.
+  const perm: OfficePrompt = { id: "perm_42", kind: "permission", text: "May I run npm test?" };
+  const convsP: StateMap = { [convKey]: { manager: true }, [`${convKey}:2`]: { worker: mkWorker("perm-w", "waiting", NOW - 200) } };
+  const snapP = buildSnapshot({ convs: convsP, running: {}, prompts: { [`${convKey}:2`]: perm } }, convKey, NOW);
+  const dP = snapP.desks.find((x) => x.id === "w:perm-w")!;
+  check("prompt: permission shape { id, kind, text }", JSON.stringify(dP.prompt) === JSON.stringify({ id: "perm_42", kind: "permission", text: "May I run npm test?" }), JSON.stringify(dP.prompt));
+
+  // (f) D3: permissions never carry options / "always" in the room.
+  check("prompt (D3): permission has exactly the keys id, kind, text", Object.keys(dP.prompt!).sort().join(",") === "id,kind,text", JSON.stringify(dP.prompt));
+  check("prompt (D3): no \"always\" or option list for permissions", !JSON.stringify(snapP).includes("always") && !JSON.stringify(dP.prompt).includes("options"), JSON.stringify(dP.prompt));
+
+  // (e) Permission body redacted, then cut to 600 chars.
+  const longBody = `Allow rm -rf? ${"z".repeat(560)} ${GH_PAT} and ${OAI_KEY}`;
+  const permLong: OfficePrompt = { id: "perm_43", kind: "permission", text: longBody };
+  const convsL: StateMap = { [convKey]: { manager: true }, [`${convKey}:3`]: { worker: mkWorker("long-perm", "waiting", NOW - 300) } };
+  const snapL = buildSnapshot({ convs: convsL, running: {}, prompts: { [`${convKey}:3`]: permLong } }, convKey, NOW);
+  const dL = snapL.desks.find((x) => x.id === "w:long-perm")!;
+  check("prompt: permission body redacted (GH_PAT + OAI_KEY gone)", !JSON.stringify(snapL).includes(GH_PAT) && !JSON.stringify(snapL).includes(OAI_KEY), JSON.stringify(dL.prompt));
+  check("prompt: permission body keeps first4…last4 fingerprints", dL.prompt?.kind === "permission" && dL.prompt.text.includes(`ghp_…${GH_PAT.slice(-4)}`) && dL.prompt.text.includes(`sk-p…${OAI_KEY.slice(-4)}`), JSON.stringify(dL.prompt?.text));
+  // Pure length: 700 chars → exactly PROMPT_CHARS (600).
+  const permX: OfficePrompt = { id: "perm_44", kind: "permission", text: "x".repeat(700) };
+  const convsX: StateMap = { [convKey]: { manager: true }, [`${convKey}:4`]: { worker: mkWorker("x-perm", "waiting", NOW - 400) } };
+  const snapX = buildSnapshot({ convs: convsX, running: {}, prompts: { [`${convKey}:4`]: permX } }, convKey, NOW);
+  const dX = snapX.desks.find((x) => x.id === "w:x-perm")!;
+  check("prompt: 700-char body cut to PROMPT_CHARS (600)", dX.prompt?.kind === "permission" && dX.prompt.text === "x".repeat(600), `len=${dX.prompt?.kind === "permission" ? dX.prompt.text.length : -1}`);
+  // Secret straddling the 600-char cut: redact happens BEFORE the cut, so no
+  // raw fragment survives the boundary.
+  const straddle = "s".repeat(589) + " " + GH_PAT; // space = word boundary, secret straddles the 600-char cut
+  const permS: OfficePrompt = { id: "perm_45", kind: "permission", text: straddle };
+  const convsS: StateMap = { [convKey]: { manager: true }, [`${convKey}:5`]: { worker: mkWorker("s-perm", "waiting", NOW - 500) } };
+  const snapS = buildSnapshot({ convs: convsS, running: {}, prompts: { [`${convKey}:5`]: permS } }, convKey, NOW);
+  const dS = snapS.desks.find((x) => x.id === "w:s-perm")!;
+  check("prompt: straddling secret fully redacted at the cut", dS.prompt?.kind === "permission" && !dS.prompt.text.includes(GH_PAT) && dS.prompt.text.endsWith("ghp_…xyZw"), JSON.stringify(dS.prompt?.text));
+
+  // (i) Redaction applies to the form title and each option label too.
+  const formLeak: OfficePrompt = {
+    id: "frm_77",
+    kind: "form",
+    index: 0,
+    total: 1,
+    field: { title: `Deploy with ${OAI_KEY}`, options: [{ i: 0, label: `Use ${GH_PAT}` }], allowCustom: false },
+  };
+  const convsF: StateMap = { [convKey]: { manager: true }, [`${convKey}:6`]: { worker: mkWorker("leak-form", "waiting", NOW - 600) } };
+  const snapF = buildSnapshot({ convs: convsF, running: {}, prompts: { [`${convKey}:6`]: formLeak } }, convKey, NOW);
+  const dF = snapF.desks.find((x) => x.id === "w:leak-form")!;
+  check("prompt: form title + option labels redacted (raw secrets gone)", !JSON.stringify(snapF).includes(GH_PAT) && !JSON.stringify(snapF).includes(OAI_KEY), JSON.stringify(dF.prompt));
+  check("prompt: redacted title keeps first4…last4", dF.prompt?.kind === "form" && dF.prompt.field.title === `Deploy with sk-p…${OAI_KEY.slice(-4)}`, JSON.stringify(dF.prompt?.kind === "form" ? dF.prompt.field : null));
+  check("prompt: redacted option label keeps first4…last4", dF.prompt?.kind === "form" && dF.prompt.field.options?.[0]?.label === `Use ghp_…${GH_PAT.slice(-4)}`, JSON.stringify(dF.prompt?.kind === "form" ? dF.prompt.field.options : null));
+
+  // (g) Only waiting desks carry prompt: a running desk (and a done desk)
+  // with an entry in state get none.
+  const convsG: StateMap = {
+    [convKey]: { manager: true },
+    [`${convKey}:7`]: { worker: mkWorker("busy", "running", NOW - 10) },
+    [`${convKey}:8`]: { worker: mkWorker("finished", "done", NOW - 20) },
+  };
+  const snapG = buildSnapshot({ convs: convsG, running: {}, prompts: { [`${convKey}:7`]: form, [`${convKey}:8`]: perm } }, convKey, NOW);
+  const busy = snapG.desks.find((x) => x.id === "w:busy")!;
+  const fin = snapG.desks.find((x) => x.id === "w:finished")!;
+  check("prompt: running desk with a state entry gets no prompt", !("prompt" in busy), JSON.stringify(busy));
+  check("prompt: done desk with a state entry gets no prompt", !("prompt" in fin), JSON.stringify(fin));
+
+  // (h) Waiting desk WITHOUT a prompts entry → no prompt field at all.
+  const convsH: StateMap = { [convKey]: { manager: true }, [`${convKey}:9`]: { worker: mkWorker("no-entry", "waiting", NOW - 30) } };
+  const snapH = buildSnapshot({ convs: convsH, running: {}, prompts: {} }, convKey, NOW);
+  const dH = snapH.desks.find((x) => x.id === "w:no-entry")!;
+  check("prompt: waiting desk without a state entry has no prompt field", !("prompt" in dH), JSON.stringify(dH));
+
+  // The manager desk is never "waiting": an entry for the manager conv is
+  // not surfaced while the manager is idle (or running its turn).
+  const convsM: StateMap = { [convKey]: { manager: true }, [`${convKey}:10`]: { worker: mkWorker("idle-w", "idle", NOW - 40) } };
+  const snapM = buildSnapshot({ convs: convsM, running: { [convKey]: NOW - 5 }, prompts: { [convKey]: form } }, convKey, NOW);
+  check("prompt: manager desk (running turn) never carries a prompt", !("prompt" in snapM.desks.find((x) => x.kind === "manager")!), JSON.stringify(snapM.desks[0]));
+
+  check("prompt: PROMPT_CHARS is 600 (B1)", PROMPT_CHARS === 600, String(PROMPT_CHARS));
 }
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} CHECK(S) FAILED`);
