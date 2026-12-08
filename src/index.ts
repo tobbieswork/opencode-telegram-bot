@@ -102,14 +102,13 @@ async function main(): Promise<void> {
   // data comes from the injected getOfficeState (in-memory only, R8.1).
   let office: OfficeServer | undefined;
   if (cfg.office && cfg.officePort > 0) {
-    // B2: the write bridge is wired as a STUB — it reports no pending prompt
-    // (so POST /api/office/answer answers 409 stale) and never answers; task
-    // B3 replaces it with the real bot.officeAnswer path.
+    // B3: the write bridge — promptState resolves the pending prompt the app
+    // is about to answer (stale check, B4), answer applies it through the bot's
+    // real card-tap path (bot.officeAnswer, B5). A bridge error (a prompt that
+    // vanished in the race) is a 500; the app re-polls and settles (B8).
     const officeWriteBridge: OfficeWriteBridge = {
-      promptState: () => null,
-      answer: async () => {
-        throw new Error("office answer bridge not implemented yet (task B3)");
-      },
+      promptState: (conv) => bot.officePromptState(conv),
+      answer: (conv, promptId, index, choice) => bot.officeAnswer(conv, promptId, index, choice),
     };
     // C1: the task bridge is wired as a THROWING stub — unlike the answer
     // stub there is no "no pending prompt" pre-check a task could fail on,
@@ -125,7 +124,9 @@ async function main(): Promise<void> {
       botToken: cfg.telegramToken,
       botId: me.id,
       allowedUserIds: cfg.allowedUserIds,
-      getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot), activity: bot.officeActivityMap() }),
+      // B3: `prompts` is B1's previously inert field, now fed from the bot's
+      // LIVE maps (a pendingPrompts-only prompt is absent by design — B8).
+      getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot), activity: bot.officeActivityMap(), prompts: bot.officePendingPrompts() }),
       writeEnabled: cfg.officeWrite,
       writeBridge: officeWriteBridge,
       taskBridge: officeTaskBridge,
