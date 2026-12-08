@@ -141,6 +141,26 @@ async function main(): Promise<void> {
     check("redact: non-secret content passes through", body.includes("x".repeat(1600)));
   }
 
+
+  // ── same-millisecond uniqueness across Bot instances ─────────────────────
+  // The sequence is process-wide, NOT per-instance: two bots sending in the
+  // same ms must get different names. (With a per-instance counter both would
+  // be report-<ms>-1.md and the first bot's 0ms fallback cleanup could unlink
+  // the second bot's fresh file — flaked this suite under the full chain.)
+  {
+    const realNow = Date.now;
+    (Date as any).now = () => 1796718868941;
+    try {
+      const a = makeBot();
+      const b = makeBot();
+      await (a.bot as any).sendContentSmart("101", longContent);
+      await (b.bot as any).sendContentSmart("101", longContent);
+      check("same-ms: names differ across Bot instances", a.docCalls[0].file !== b.docCalls[0].file, `${a.docCalls[0].file} vs ${b.docCalls[0].file}`);
+    } finally {
+      (Date as any).now = realNow;
+    }
+  }
+
   if (failures > 0) {
     console.error(`\n${failures} failure(s)`);
     process.exit(1);
