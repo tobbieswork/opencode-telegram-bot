@@ -7,6 +7,9 @@ import type { Lang } from "./state.js";
 
 /** Run git with an argument vector (never a shell string) and return trimmed stdout. */
 function git(cwd: string, args: string[], timeoutMs = 30_000): Promise<string> {
+  if (isForcePush(args)) {
+    return Promise.reject(new Error(`force push blocked by bot guardrail: git ${args.join(" ")}`));
+  }
   return new Promise((ok, fail) => {
     execFile("git", ["-C", cwd, ...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) fail(new Error((stderr || err.message).trim()));
@@ -23,6 +26,37 @@ export async function gitRoot(dir: string): Promise<string | undefined> {
 /** Run git in `cwd` (argument vector, never a shell string). Exported for the spec-run flow, which commits the S4 markers in the spec worktree. */
 export function runGit(cwd: string, args: string[], timeoutMs = 30_000): Promise<string> {
   return git(cwd, args, timeoutMs);
+}
+
+/**
+ * True when `args` is a `git push` that would rewrite history on the remote:
+ * a force flag (`--force`, `-f`, `--force-with-lease(=ref)`) or a `+`-prefixed
+ * refspec. The subcommand scan mirrors the sandbox's isGitPush() — it skips
+ * leading `VAR=value` env assignments and value-taking global flags (`-C`,
+ * `-c`, `--git-dir`, `--work-tree`) — so the bot process is held to the same
+ * rule the sandbox already enforces on worker scripts: never force-push. The
+ * bot's only pushes (the spec flow) are plain, so nothing legitimate is
+ * blocked. Guardrail added 2026-12-09, following the industry move to
+ * constrain agent force-pushes (Mistral Vibe 3.2 "guardrails around risky
+ * actions such as a forced git push").
+ */
+export function isForcePush(args: string[]): boolean {
+  if (!Array.isArray(args)) return false;
+  const t = (i: number) => args[i] ?? "";
+  let i = 0;
+  while (i < args.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t(i))) i++; // skip VAR=value
+  while (i < args.length && t(i).startsWith("-")) {
+    const flag = t(i);
+    if ((flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree") && !flag.includes("=")) i += 2;
+    else i++;
+  }
+  if (t(i) !== "push") return false;
+  for (let j = i + 1; j < args.length; j++) {
+    const a = t(j);
+    if (a === "--force" || a === "-f" || a === "--force-with-lease" || a.startsWith("--force-with-lease=")) return true;
+    if (a.startsWith("+")) return true;
+  }
+  return false;
 }
 
 /** S4: the branch a spec task runs on. Stable per spec (not per run). */
