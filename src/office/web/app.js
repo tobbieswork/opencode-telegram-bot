@@ -164,17 +164,21 @@ const BOT_HOME = SPRITES.COFFEE_POS; /* feet at the coffee machine */
 const WAYPOINTS = [
   /* back corridor: in front of the wall, behind row 0 (feet y=80) */
   [31, 80], [96, 80], [192, 80], [288, 80], [360, 80],
-  /* middle corridor: between the rows (feet y=156) */
-  [24, 156], [96, 156], [192, 156], [288, 156], [360, 156],
-  /* front corridor: in front of row 1 (feet y=232) */
-  [24, 232], [96, 232], [192, 232], [288, 232],
+  /* middle corridor: between the rows (feet y=196) */
+  [24, 196], [96, 196], [192, 196], [288, 196], [360, 196],
+  /* front corridor: in front of row 1 (feet y=288) */
+  [24, 288], [96, 288], [192, 288], [288, 288], [360, 288],
+  /* lounge corridor: along the top of the lounge, above the furniture (feet y=330) */
+  [24, 330], [96, 330], [192, 330], [288, 330], [360, 330],
 ];
 const WAY_EDGES = [
-  [0, 1], [1, 2], [2, 3], [3, 4],   /* back corridor */
-  [5, 6], [6, 7], [7, 8], [8, 9],   /* middle corridor */
-  [10, 11], [11, 12], [12, 13],     /* front corridor */
-  [1, 6], [2, 7], [3, 8],           /* verticals in the gaps between desks */
-  [6, 11], [7, 12], [8, 13],        /* verticals in the gaps between desks */
+  [0, 1], [1, 2], [2, 3], [3, 4],       /* back corridor */
+  [5, 6], [6, 7], [7, 8], [8, 9],       /* middle corridor */
+  [10, 11], [11, 12], [12, 13], [13, 14], /* front corridor */
+  [15, 16], [16, 17], [17, 18], [18, 19], /* lounge corridor */
+  [1, 6], [2, 7], [3, 8],               /* verticals in the gaps between desks */
+  [6, 11], [7, 12], [8, 13],            /* verticals in the gaps between desks */
+  [10, 15], [14, 19], [12, 17],         /* down into the lounge */
 ];
 const wayAdj = WAYPOINTS.map(() => []);
 for (const [a, b] of WAY_EDGES) { wayAdj[a].push(b); wayAdj[b].push(a); }
