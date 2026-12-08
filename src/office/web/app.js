@@ -398,19 +398,26 @@ async function poll() {
         state.backoff = POLL_MS;
         applySnapshot(snap);
       } else {
-        failPoll();
+        /* show WHY (fixed reason strings from the server, e.g. unknown conv) */
+        let reason = String(res.status);
+        try {
+          const j = await res.json();
+          if (j && typeof j.error === "string") reason = j.error.slice(0, 40);
+        } catch { /* body not JSON — keep the status code */ }
+        failPoll(reason);
       }
     }
   } catch {
-    failPoll();
+    failPoll("network");
   }
   setOffline(!state.online);
   polling = false;
   schedulePoll(state.backoff);
 }
 
-function failPoll() {
+function failPoll(reason) {
   state.online = false;
+  state.offlineReason = reason || "";
   state.backoff = Math.min(MAX_BACKOFF_MS, (state.backoff || POLL_MS) * 2);
 }
 
@@ -428,7 +435,8 @@ document.addEventListener("visibilitychange", () => {
 const offlineEl = $("offline");
 function setOffline(on) {
   offlineEl.hidden = !on;
-  offlineEl.textContent = L.offline;
+  /* textContent, never innerHTML: the reason comes from the network */
+  offlineEl.textContent = on && state.offlineReason ? L.offline + " · " + state.offlineReason : L.offline;
 }
 
 /* ============================ detail panel (R4) ============================ */
