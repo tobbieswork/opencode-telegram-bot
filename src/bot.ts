@@ -32,6 +32,8 @@ import { redactSecrets } from "./redact.js";
 import { extractTrailingChoices, extractOptionsMarker, choiceCallback, choiceKeyboard, registry } from "./choices.js";
 import { scheduleForRegistration, reminderBudgetExhausted, nextScheduleAfterReminder, clampTimerDelay, stalePromptIds } from "./reminders.js";
 import { onPermissionAsked, onPermissionResolved, handlePermissionCallback } from "./commands/permission.js";
+import type { OfficePrompt } from "./office/snapshot.js";
+import type { OfficeAnswerChoice, OfficePromptState } from "./office/server.js";
 import {
   cmdNew,
   handleNewConfirmCallback,
@@ -1990,6 +1992,129 @@ export class Bot {
    * this on every poll to build a fresh OfficeState). */
   public officeActivityMap(): Record<ConvKey, string> {
     return Object.fromEntries(this.officeActivity);
+  }
+
+  /**
+   * v2 B3: pending prompts per OWNING conv, derived from the LIVE in-memory
+   * maps only (questionForms + permissionPrompts). This is the snapshot's
+   * `prompts` source (B1) and the answer bridge's stale-check source (B4).
+   * A prompt that exists only in the persisted pendingPrompts (survived a
+   * restart with no live entry) is ABSENT — so the room offers answers only
+   * for prompts the bot can actually apply (spec 7.4 / B8: "answered in
+   * chat" makes the prompt drop from the next poll). Raw strings here: the
+   * snapshot layer redacts, never the bot.
+   */
+  public officePendingPrompts(): Record<ConvKey, OfficePrompt> {
+    const out: Record<ConvKey, OfficePrompt> = {};
+    for (const qf of this.questionForms.values()) {
+      const f = qf.fields[qf.index];
+      if (!f) continue; // a form whose current field vanished is not a prompt
+      out[qf.conv] = {
+        id: qf.formId,
+        kind: "form",
+        index: qf.index,
+        total: qf.fields.length,
+        field: {
+          title: f.title ?? f.description ?? "",
+          ...(f.options?.length ? { options: f.options.map((o, i) => ({ i, label: o.label })) } : {}),
+          // the EXACT condition that shows the "Type freely…" button in
+          // renderQuestion — the panel and the card can never disagree.
+          allowCustom: !!(f.custom || !f.options?.length || f.type === "string"),
+        },
+      };
+    }
+    for (const p of this.permissionPrompts.values()) {
+      out[p.conv] = {
+        id: p.requestID,
+        kind: "permission",
+        // the card text as relayed (raw; the app renders it like any card)
+        text: this.st.peek(p.conv)?.pendingPrompts?.[p.requestID]?.text ?? "",
+      };
+    }
+    return out;
+  }
+
+  /**
+   * v2 B3: the conv's pending prompt for the bridge's stale check (B4). The
+   * app only knows the OFFICE conv, while a worker prompt's live entry sits
+   * under its own topic conv — so resolve at the chat level: the prompt
+   * directly on `conv`, else a live prompt in one of the chat's topic convs.
+   * Several pending prompts → the first (deterministic insertion order): the
+   * answer path re-verifies the prompt id, so this can never apply the wrong
+   * prompt (it can only gate the others until the first resolves).
+   */
+  public officePromptState(conv: ConvKey): OfficePromptState | null {
+    const state = (p: OfficePrompt): OfficePromptState =>
+      p.kind === "form" ? { promptId: p.id, kind: "form", index: p.index } : { promptId: p.id, kind: "permission" };
+    const prompts = this.officePendingPrompts();
+    const direct = prompts[conv];
+    if (direct) return state(direct);
+    const chat = chatOf(conv);
+    const first = Object.entries(prompts).find(([key]) => chatOf(key) === chat)?.[1];
+    return first ? state(first) : null;
+  }
+
+  /**
+   * v2 B3: apply an office room answer through the EXACT path a Telegram
+   * card tap uses (spec B5 / 5.4 — no logic copied): an option tap is the
+   * `fq:<id>:o<i>` callback, a custom (free-text) answer is the waitingCustom
+   * continuation (the "c" tap, then the typed answer), a permission decision
+   * is the `perm:<id>:<decision>` callback. The Telegram card is edited the
+   * same way a tap edits it.
+   *
+   * Throws when the prompt is no longer pending (a race with the server's
+   * stale check) or belongs to another chat — the server turns a throw into
+   * a 500, the app re-polls and settles per B8 ("Answered in chat").
+   */
+  public async officeAnswer(
+    conv: ConvKey,
+    promptId: string,
+    index: number,
+    choice: OfficeAnswerChoice,
+  ): Promise<{ result: string }> {
+    // The tapper's user id in the real path; the room user for the tap is
+    // the office conv's creator (the allowlist makes them the same person).
+    const userId = this.st.peek(conv)?.createdBy ?? 0;
+    const tap = (data: string): CallbackQuery => ({ id: "office", data, from: { id: userId } });
+    // ── permission: the same path a `perm:<id>:<decision>` tap takes ──
+    if (choice.decision !== undefined) {
+      const p = this.permissionPrompts.get(promptId);
+      if (!p) throw new Error(`office answer: permission ${promptId} is no longer pending`);
+      if (p.conv !== conv && chatOf(p.conv) !== chatOf(conv)) {
+        throw new Error(`office answer: permission ${promptId} belongs to another chat`);
+      }
+      await this.handlePermissionCallback(tap(`perm:${p.requestID}:${choice.decision}`), p.relayConv ?? p.conv, () => {}, p.messageId);
+      return { result: "answered" };
+    }
+    // ── form: option tap or custom (typed) answer ──
+    if (choice.option === undefined && choice.text === undefined) {
+      throw new Error("office answer: a form choice needs an option or a text");
+    }
+    const qf = this.questionForms.get(promptId);
+    if (!qf) throw new Error(`office answer: form ${promptId} is no longer pending`);
+    if (qf.conv !== conv && chatOf(qf.conv) !== chatOf(conv)) {
+      throw new Error(`office answer: form ${promptId} belongs to another chat`);
+    }
+    // The server's stale check verified the index against promptState; the
+    // form may have advanced in chat since — re-verify, or a field-0 choice
+    // would be applied to field 1 (data corruption).
+    if (index !== qf.index) throw new Error(`office answer: form ${promptId} moved to field ${qf.index}`);
+    const before = qf.index;
+    if (choice.option !== undefined) {
+      // Exactly the option-tap handler: advanceOrSubmit re-renders/edits the
+      // card (and re-arms the reminder), or submits + edits the ok line.
+      await this.handleFormCallback(tap(`fq:${qf.formId}:o${choice.option}`), qf.relayConv ?? qf.conv, () => {}, qf.messageId);
+    } else {
+      // The typed-answer continuation: arm the custom sub-state (the "c"
+      // tap), then feed the text exactly as a typed answer in the topic.
+      await this.handleFormCallback(tap(`fq:${qf.formId}:c`), qf.relayConv ?? qf.conv, () => {}, qf.messageId);
+      const live = this.questionForms.get(promptId);
+      if (!live) throw new Error(`office answer: form ${promptId} is no longer pending`);
+      const consumed = await this.handleFormText(live.conv, choice.text as string);
+      if (!consumed) throw new Error(`office answer: form ${promptId} no longer accepts a typed answer`);
+    }
+    const after = this.questionForms.get(promptId);
+    return { result: !after ? "submitted" : after.index > before ? "next_field" : "answered" };
   }
 
   /** One OpenCode tool event → update the activity line (no-op when disabled). */
@@ -4082,7 +4207,7 @@ export class Bot {
    * (see {@link formAcceptsTypedAnswer}); in the worker's own topic it is
    * consumed regardless.
    */
-  private async handleFormText(conv: ConvKey, text: string, replyToMessageId?: number): Promise<boolean> {
+  public async handleFormText(conv: ConvKey, text: string, replyToMessageId?: number): Promise<boolean> {
     for (const qf of this.questionForms.values()) {
       if (!formAcceptsTypedAnswer(qf, conv, replyToMessageId)) continue;
       const f = qf.fields[qf.index];
