@@ -23,7 +23,7 @@ import { configureAudit } from "../src/audit.js";
 import { startOfficeServer } from "../src/office/server.js";
 import type { OfficeState } from "../src/office/snapshot.js";
 import type { StateMap, WorkerInfo, WorkerStatus } from "../src/state.js";
-import type { OfficeAnswerChoice, OfficePromptState, OfficeWriteBridge } from "../src/office/server.js";
+import type { OfficeAnswerChoice, OfficePromptState, OfficeTaskBridge, OfficeWriteBridge } from "../src/office/server.js";
 
 const NOW = Date.now();
 const ALICE = 111222333; // the only allowed user
@@ -95,6 +95,26 @@ const stubBridge: OfficeWriteBridge = {
   },
 };
 
+// ── C1 task bridge: the FAKE bot the in-process server talks to ─────────────
+// The REAL bridge lands in task C2 (bot.officeTask); the tests drive this
+// fake — a mutable result + a call log — through the exact OfficeTaskBridge
+// shape src/office/server.ts exports.
+let fakeTasks: Array<{ conv: string; text: string }> = [];
+let fakeTaskResult: { result: "sent" | "queued"; position?: number } = { result: "sent" };
+let fakeTaskThrow: Error | null = null;
+const fakeTaskBridge: OfficeTaskBridge = {
+  task: async (conv, text) => {
+    if (fakeTaskThrow) throw fakeTaskThrow;
+    fakeTasks.push({ conv, text });
+    return { ...fakeTaskResult };
+  },
+};
+const stubTaskBridge: OfficeTaskBridge = {
+  task: async () => {
+    throw new Error("stub task bridge (the real one lands in task C2)");
+  },
+};
+
 async function main(): Promise<void> {
   const auditDir = mkdtempSync(join(tmpdir(), "office-server-test-"));
   const auditFile = join(auditDir, "audit.log");
@@ -135,6 +155,12 @@ async function main(): Promise<void> {
     },
     "1234567:103": { worker: mkWorker("idle-worker", "idle") },
     "7654321": { manager: true, sessionID: "ses_fake_mgr2", createdBy: BOB, directory: "/home/phatnd12/fpt/secret-proj2" },
+    // C3 fixtures: two worker convs ALICE owns (createdBy — that is what
+    // gets them through the shared access chain), a TOPIC worker and a
+    // BACKGROUND (topic-less) worker. Neither may accept a task
+    // (C3: not_manager_conv).
+    "6666666:301": { worker: mkWorker("c-topic-worker", "running"), createdBy: ALICE },
+    "8888888": { worker: mkWorker("c-bg-worker", "idle"), createdBy: ALICE },
   };
   const state: OfficeState = {
     convs,
@@ -148,6 +174,7 @@ async function main(): Promise<void> {
     allowedUserIds: [ALICE],
     getOfficeState: () => state,
     writeBridge: stubBridge,
+    taskBridge: stubTaskBridge,
   });
   const base = `http://127.0.0.1:${server.port}`;
   const api = (params: Record<string, string | undefined>) => {
@@ -166,6 +193,31 @@ async function main(): Promise<void> {
     getOfficeState: () => state,
     writeEnabled: true,
     writeBridge: fakeBridge,
+    taskBridge: fakeTaskBridge,
+  });
+  // C1 twins: the rate limit and the request-id cache are PER-SERVER, so a
+  // fresh server gives sections 21–22 a clean 5-task budget for ALICE.
+  const taskServer = await startOfficeServer({
+    port: 0,
+    botToken: BOT_TOKEN,
+    botId: 123456789,
+    allowedUserIds: [ALICE],
+    getOfficeState: () => state,
+    writeEnabled: true,
+    writeBridge: fakeBridge,
+    taskBridge: fakeTaskBridge,
+  });
+  // C6 twin: two allowed users, so the per-user independence of the rate
+  // limit is observable (fresh server ⇒ fresh limiter).
+  const rateServer = await startOfficeServer({
+    port: 0,
+    botToken: BOT_TOKEN,
+    botId: 123456789,
+    allowedUserIds: [ALICE, BOB],
+    getOfficeState: () => state,
+    writeEnabled: true,
+    writeBridge: fakeBridge,
+    taskBridge: fakeTaskBridge,
   });
   const apiWrite = (params: Record<string, string | undefined>) => {
     const u = new URL(`http://127.0.0.1:${writeServer.port}/api/office`);
@@ -180,6 +232,30 @@ async function main(): Promise<void> {
     opts: { initData?: string; contentType?: string } = {},
   ): Promise<{ status: number; text: string; json: any }> => {
     const r = await fetch(`http://127.0.0.1:${port}/api/office/answer`, {
+      method: "POST",
+      headers: {
+        "content-type": opts.contentType ?? "application/json",
+        "x-telegram-init-data": opts.initData ?? validInitData(ALICE),
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const text = await r.text();
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { status: r.status, text, json };
+  };
+
+  /** POST a JSON body to /api/office/task (D-2: initData in the header). */
+  const postTask = async (
+    port: number,
+    body: string | Record<string, unknown>,
+    opts: { initData?: string; contentType?: string } = {},
+  ): Promise<{ status: number; text: string; json: any }> => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/office/task`, {
       method: "POST",
       headers: {
         "content-type": opts.contentType ?? "application/json",
@@ -637,9 +713,238 @@ async function main(): Promise<void> {
         lp?.meta?.decision === "reject" && lp?.meta?.kind === "permission" && !("option" in (lp?.meta ?? {})),
         JSON.stringify(lp));
     }
+
+    // ── 17. POST /api/office/task: body gate + text bounds (code points) ──
+    {
+      fakeTaskResult = { result: "sent" };
+      let n = 0;
+      const good = (over: Record<string, unknown> = {}) =>
+        ({ conv: "1234567", text: "hi", requestId: `rid-t17-${++n}`, ...over });
+
+      const r1 = await postTask(writeServer.port, JSON.stringify(good({ text: "x".repeat(9_000) })));
+      check("17.1: body over the 8 KB cap → 413", r1.status === 413, `status ${r1.status}: ${r1.text.slice(0, 120)}`);
+      check("17.1: 413 carries a machine code", r1.json?.code === "body_too_large", r1.text);
+
+      const r2 = await postTask(writeServer.port, "this is not json");
+      check("17.2: non-JSON body → 400 bad_request", r2.status === 400 && r2.json?.code === "bad_request", `status ${r2.status}: ${r2.text}`);
+
+      const r3 = await postTask(writeServer.port, good(), { contentType: "text/plain" });
+      check("17.3: non-JSON content-type (D-3) → 400 bad_request", r3.status === 400 && r3.json?.code === "bad_request", `status ${r3.status}: ${r3.text}`);
+
+      const r4a = await postTask(writeServer.port, { conv: "1234567", requestId: `rid-t17-${++n}` });
+      check("17.4: missing text → 400", r4a.status === 400 && r4a.json?.code === "bad_request", `status ${r4a.status}: ${r4a.text}`);
+      const r4b = await postTask(writeServer.port, { conv: "1234567", text: "hi" });
+      check("17.4: missing requestId → 400", r4b.status === 400 && r4b.json?.code === "bad_request", `status ${r4b.status}: ${r4b.text}`);
+      const r4c = await postTask(writeServer.port, { text: "hi", requestId: `rid-t17-${++n}` });
+      check("17.4: missing conv → 400", r4c.status === 400 && r4c.json?.code === "bad_request", `status ${r4c.status}: ${r4c.text}`);
+      const r4d = await postTask(writeServer.port, good({ text: 12345 }));
+      check("17.4: non-string text → 400", r4d.status === 400 && r4d.json?.code === "bad_request", `status ${r4d.status}: ${r4d.text}`);
+
+      const r5 = await postTask(writeServer.port, good({ text: "" }));
+      check("17.5: empty text (0 code points) → 400", r5.status === 400 && r5.json?.code === "bad_request", `status ${r5.status}: ${r5.text}`);
+
+      const r6 = await postTask(writeServer.port, good({ text: "x" }));
+      check("17.6: 1 code point → 200 { ok, result }", r6.status === 200 && r6.json?.ok === true && r6.json?.result === "sent", `status ${r6.status}: ${r6.text}`);
+
+      const r7 = await postTask(writeServer.port, good({ text: "x".repeat(2_000) }));
+      check("17.7: 2000 code points → 200", r7.status === 200 && r7.json?.ok === true, `status ${r7.status}: ${r7.text.slice(0, 120)}`);
+
+      const r8 = await postTask(writeServer.port, good({ text: "x".repeat(2_001) }));
+      check("17.8: 2001 code points → 400", r8.status === 400 && r8.json?.code === "bad_request", `status ${r8.status}: ${r8.text}`);
+
+      // C2: the bound counts CODE POINTS, not UTF-16 units — this text is
+      // 2000 code points but 3999 UTF-16 units (1999 emoji, each one code
+      // point / two UTF-16 units, plus one ASCII). A UTF-16 check would 400 it.
+      const uni = "😀".repeat(1_999) + "x";
+      const r9 = await postTask(writeServer.port, good({ text: uni }));
+      check("17.9: 2000 code points (3999 UTF-16 units) → 200", r9.status === 200 && r9.json?.ok === true, `status ${r9.status}: ${r9.text.slice(0, 120)}`);
+      const lt = auditLines().filter((l) => l.action === "office_task").at(-1);
+      check("17.9: …and the audit line counts code points (length 2000, not 3999)", lt?.meta?.length === 2000, JSON.stringify(lt));
+    }
+
+    // ── 18. manager-only (C3): a worker conv never accepts a task ──────────
+    {
+      fakeTaskResult = { result: "sent" };
+      let n = 0;
+      const task = (conv: string) => ({ conv, text: "do it", requestId: `rid-t18-${++n}` });
+
+      const r1 = await postTask(writeServer.port, task("6666666:301"));
+      check("18.1: a TOPIC worker conv (owner-verified) → 403 not_manager_conv",
+        r1.status === 403 && r1.json?.code === "not_manager_conv", `status ${r1.status}: ${r1.text}`);
+      const d1 = auditLines().filter((l) => l.action === "office_denied" && l.meta?.reason === "not_manager_conv").at(-1);
+      check("18.1: …audited office_denied (verified user + the resolved conv, no text)",
+        d1?.userId === ALICE && d1?.chatId === "6666666:301", JSON.stringify(d1));
+
+      const r2 = await postTask(writeServer.port, task("8888888"));
+      check("18.2: a BACKGROUND (topic-less) worker conv (owner-verified) → 403 not_manager_conv",
+        r2.status === 403 && r2.json?.code === "not_manager_conv", `status ${r2.status}: ${r2.text}`);
+
+      const r3 = await postTask(writeServer.port, task("1234567"));
+      check("18.3: a manager conv (no worker record) → accepted (200)",
+        r3.status === 200 && r3.json?.ok === true, `status ${r3.status}: ${r3.text}`);
+
+      const r4 = await postTask(writeServer.port, task("1234567:101"));
+      check("18.4: a worker topic the user does NOT own → 403 forbidden (the access chain, before C3)",
+        r4.status === 403 && r4.json?.error === "forbidden", `status ${r4.status}: ${r4.text}`);
+    }
+
+    // ── 19. task auth + the D-6 switch (exactly as for reads) ──────────────
+    {
+      const good = { conv: "1234567", text: "hi", requestId: "rid-t-19" };
+
+      const tampered = validInitData(ALICE).replace(`auth_date=${Math.floor(NOW / 1000)}`, `auth_date=${Math.floor(NOW / 1000) + 1}`);
+      const r1 = await postTask(writeServer.port, good, { initData: tampered });
+      check("19.1: tampered initData → 401", r1.status === 401, `status ${r1.status}: ${r1.text}`);
+
+      const r2 = await postTask(writeServer.port, good, { initData: validInitData(ALICE, 7_200) });
+      check("19.2: expired auth_date → 401 expired", r2.status === 401 && r2.json?.error === "expired", `status ${r2.status}: ${r2.text}`);
+
+      const r3 = await postTask(writeServer.port, good, { initData: validInitData(BOB) });
+      check("19.3: signed user NOT in the allow-list → 401 (exactly as reads)", r3.status === 401 && r3.json?.error === "user_not_allowed", `status ${r3.status}: ${r3.text}`);
+
+      const r4 = await postTask(writeServer.port, { ...good, conv: "7654321" });
+      check("19.4: conv owned by another user → 403 forbidden (as reads)", r4.status === 403 && r4.json?.error === "forbidden", `status ${r4.status}: ${r4.text}`);
+
+      const r5 = await postTask(writeServer.port, { ...good, conv: "does-not-exist" });
+      check("19.5: unknown conv (auth ok) → 404", r5.status === 404 && r5.json?.error === "unknown conv", `status ${r5.status}: ${r5.text}`);
+
+      const r6 = await postTask(server.port, good);
+      check("19.6: switch OFF → 403 writes_disabled (same as the answer route)", r6.status === 403 && r6.json?.code === "writes_disabled", `status ${r6.status}: ${r6.text}`);
+      const d6 = auditLines().filter((l) => l.action === "office_denied" && l.meta?.reason === "writes_disabled").at(-1);
+      check("19.6: …audited office_denied writes_disabled (user + conv)", d6?.userId === ALICE && d6?.chatId === "1234567", JSON.stringify(d6));
+    }
+
+    // ── 20. rate limit (C6): 5 acceptances per user per 10 minutes ─────────
+    {
+      const bobTask = (rid: string) => ({ conv: "7654321", text: "bob task", requestId: rid });
+      let ok = 0;
+      for (let i = 1; i <= 5; i++) {
+        const r = await postTask(rateServer.port, bobTask(`rid-t20-bob-${i}`), { initData: validInitData(BOB) });
+        if (r.status === 200 && r.json?.ok === true) ok++;
+      }
+      check("20.1: the first 5 tasks are accepted (200)", ok === 5, `ok=${ok}/5`);
+
+      const r6 = await postTask(rateServer.port, bobTask("rid-t20-bob-6"), { initData: validInitData(BOB) });
+      check("20.2: the 6th within the window → 429 { code: rate_limited }", r6.status === 429 && r6.json?.code === "rate_limited", `status ${r6.status}: ${r6.text}`);
+      check("20.2: retryAfterSec is plausible (1..600 — until the oldest slot frees)",
+        typeof r6.json?.retryAfterSec === "number" && r6.json.retryAfterSec >= 1 && r6.json.retryAfterSec <= 600,
+        JSON.stringify(r6.json));
+
+      const before = fakeTasks.length;
+      const r7 = await postTask(rateServer.port, bobTask("rid-t20-bob-1"), { initData: validInitData(BOB) });
+      check("20.3: a REPEATED id over the limit → 429 too (the limiter runs BEFORE the replay cache)",
+        r7.status === 429 && r7.json?.code === "rate_limited", `status ${r7.status}: ${r7.text}`);
+      check("20.3: …and the bridge is not called again", fakeTasks.length === before, `calls ${before} → ${fakeTasks.length}`);
+
+      const aliceTask = (rid: string) => ({ conv: "1234567", text: "alice task", requestId: rid });
+      const r8 = await postTask(rateServer.port, { conv: "1234567", text: "x".repeat(2_001), requestId: "rid-t20-a-400" });
+      check("20.4: a 400 (oversized text) …", r8.status === 400 && r8.json?.code === "bad_request", `status ${r8.status}: ${r8.text}`);
+      let aOk = 0;
+      for (let i = 1; i <= 5; i++) {
+        const r = await postTask(rateServer.port, aliceTask(`rid-t20-a-${i}`));
+        if (r.status === 200 && r.json?.ok === true) aOk++;
+      }
+      check("20.4: …consumes no slot — ALICE's 5 tasks all still get through", aOk === 5, `ok=${aOk}/5`);
+
+      const r9 = await postTask(rateServer.port, bobTask("rid-t20-bob-7"), { initData: validInitData(BOB) });
+      check("20.5: per-user windows — ALICE's 5 acceptances do not open BOB's (still 429)", r9.status === 429 && r9.json?.code === "rate_limited", `status ${r9.status}: ${r9.text}`);
+    }
+
+    // ── 21. request-id replay (C7) — the shared 10-minute cache ────────────
+    {
+      fakeTaskResult = { result: "sent" };
+      const before = fakeTasks.length;
+
+      const r1 = await postTask(taskServer.port, { conv: "1234567", text: "replay me", requestId: "rid-t21-1" });
+      check("21.1: first request applies (200, bridge called once)",
+        r1.status === 200 && r1.json?.ok === true && r1.json?.result === "sent" && fakeTasks.length === before + 1,
+        `status ${r1.status}: ${r1.text} calls=${fakeTasks.length - before}`);
+
+      const r2 = await postTask(taskServer.port, { conv: "1234567", text: "replay me", requestId: "rid-t21-1" });
+      check("21.2: same requestId again → the FIRST result, NOT applied again",
+        r2.status === 200 && r2.json?.ok === true && r2.json?.result === "sent" && fakeTasks.length === before + 1,
+        `status ${r2.status}: ${r2.text} calls=${fakeTasks.length - before}`);
+
+      const r3 = await postTask(taskServer.port, { conv: "1234567", text: "DIFFERENT text", requestId: "rid-t21-1" });
+      check("21.3: same requestId with a DIFFERENT body → still the first result",
+        r3.status === 200 && r3.json?.result === "sent" && fakeTasks.length === before + 1,
+        `status ${r3.status}: ${r3.text} calls=${fakeTasks.length - before}`);
+
+      const r4 = await postTask(taskServer.port, { conv: "1234567", text: "another", requestId: "rid-t21-2" });
+      check("21.4: a NEW requestId applies normally", r4.status === 200 && fakeTasks.length === before + 2, `calls=${fakeTasks.length - before}`);
+
+      // C7 reuses the SHARED request-id cache: an id the ANSWER route used
+      // returns the answer's first result on the task route (requestIds are
+      // random per request, so reuse is the designed behavior — pinned here).
+      fakePending = { promptId: "frm_21", kind: "form", index: 0 };
+      fakeResult = "answered";
+      const ansBefore = fakeAnswers.length;
+      const ra = await postAnswer(taskServer.port, { conv: "1234567", promptId: "frm_21", index: 0, option: 1, requestId: "rid-t21-x" });
+      check("21.5: an answer applies under requestId rid-t21-x", ra.status === 200 && ra.json?.result === "answered" && fakeAnswers.length === ansBefore + 1, `status ${ra.status}: ${ra.text}`);
+      const beforeX = fakeTasks.length;
+      const rx = await postTask(taskServer.port, { conv: "1234567", text: "cross-route", requestId: "rid-t21-x" });
+      check("21.5: the SAME id on the task route → the answer's first result (shared cache)",
+        rx.status === 200 && rx.json?.ok === true && rx.json?.result === "answered" && fakeTasks.length === beforeX,
+        `status ${rx.status}: ${rx.text} calls=${fakeTasks.length - beforeX}`);
+    }
+
+    // ── 22. a throwing bridge (500, no slot) + happy paths + audit (C2/C8) ─
+    {
+      // The stub index.ts wires (task C2 replaces it) throws — the endpoint
+      // must answer 500 { code: internal_error } via the existing handler,
+      // write no office_task audit line, and consume NO rate-limit slot
+      // (C6: only accepted requests count).
+      fakeTaskThrow = new Error("office task bridge not implemented yet (task C2)");
+      const auditBefore500 = auditLines().length;
+      let fifty = 0;
+      for (let i = 1; i <= 5; i++) {
+        const r = await postTask(writeServer.port, { conv: "1234567", text: "boom", requestId: `rid-t22-500-${i}` });
+        if (r.status === 500 && r.json?.code === "internal_error") fifty++;
+      }
+      check("22.0: a throwing bridge → 500 { code: internal_error } (via the existing handler)", fifty === 5, `n=${fifty}/5`);
+      check("22.0: …and no office_task audit line for a failed task", auditLines().length === auditBefore500, `+${auditLines().length - auditBefore500}`);
+      fakeTaskThrow = null;
+      const r0 = await postTask(writeServer.port, { conv: "1234567", text: "works now", requestId: "rid-t22-500-6" });
+      check("22.0: five failed tasks consumed no slots — the next one is accepted", r0.status === 200 && r0.json?.ok === true, `status ${r0.status}: ${r0.text}`);
+
+      const auditBefore = auditLines().length;
+      fakeTaskResult = { result: "sent" };
+      const r1 = await postTask(taskServer.port, { conv: "1234567", text: "build the cart", requestId: "rid-t22-1" });
+      check('22.1: bridge "sent" → 200 { ok, result: "sent" }',
+        r1.status === 200 && r1.json?.ok === true && r1.json?.result === "sent" && !("position" in (r1.json ?? {})),
+        `status ${r1.status}: ${r1.text}`);
+      const lastCall = fakeTasks.at(-1);
+      check("22.1: the bridge got the RESOLVED conv and the raw text", lastCall?.conv === "1234567" && lastCall?.text === "build the cart", JSON.stringify(lastCall));
+
+      const la = auditLines().slice(auditBefore).find((l) => l.action === "office_task");
+      check("22.2: an office_task audit line was written", !!la, JSON.stringify(auditLines().slice(auditBefore)));
+      check("22.2: audit carries userId, conv, the text LENGTH and the outcome (sent)",
+        la?.userId === ALICE && la?.chatId === "1234567" && la?.outcome === "sent" &&
+        la?.meta?.length === Array.from("build the cart").length && !("position" in (la?.meta ?? {})),
+        JSON.stringify(la));
+
+      fakeTaskResult = { result: "queued", position: 2 };
+      const r2 = await postTask(taskServer.port, { conv: "1234567", text: "queue this one", requestId: "rid-t22-2" });
+      check('22.3: bridge "queued" position 2 → 200 with the queue position',
+        r2.status === 200 && r2.json?.ok === true && r2.json?.result === "queued" && r2.json?.position === 2,
+        `status ${r2.status}: ${r2.text}`);
+      const lq = auditLines().slice(auditBefore).filter((l) => l.action === "office_task").at(-1);
+      check("22.3: audit carries the outcome (queued) and the position",
+        lq?.outcome === "queued" && lq?.meta?.position === 2 && lq?.meta?.length === Array.from("queue this one").length,
+        JSON.stringify(lq));
+
+      const canary = "SECRET-TASK-CANARY-98765";
+      const r3 = await postTask(taskServer.port, { conv: "1234567", text: canary, requestId: "rid-t22-3" });
+      check("22.4: a task with a canary text → 200 { ok }", r3.status === 200 && r3.json?.ok === true, `status ${r3.status}: ${r3.text}`);
+      check("22.4: the task text is NEVER in the audit log (C8)", !readFileSync(auditFile, "utf8").includes(canary));
+      const lt = auditLines().slice(auditBefore).filter((l) => l.action === "office_task").at(-1);
+      check("22.4: …and its audit line has no text field at all", !!lt && !("text" in lt) && !lt?.meta?.text, JSON.stringify(lt));
+    }
   } finally {
     server.close();
     writeServer.close();
+    taskServer.close();
+    rateServer.close();
     rmSync(auditDir, { recursive: true, force: true });
   }
 

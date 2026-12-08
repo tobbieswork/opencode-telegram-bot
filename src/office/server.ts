@@ -10,8 +10,9 @@
  *   GET /<file under web/>        → static Mini App files (app.js, sprites.js,
  *                                   fonts, …) — path-traversal safe
  *   GET /api/office?conv=…&initData=… → the snapshot (R8.1)
- *   POST /api/office/answer       → answer a waiting prompt (B3–B7). THE
- *                                   ONLY write route (D-1: every other route
+ *   POST /api/office/answer       → answer a waiting prompt (B3–B7)
+ *   POST /api/office/task         → give the Manager a task (C1–C8). THE TWO
+ *                                   write routes (D-1: every other route
  *                                   stays GET-only — D-1 amends R2.5).
  *
  * Security (R2, 5.5):
@@ -34,9 +35,9 @@
  *  - `Cache-Control: no-store` + `X-Content-Type-Options: nosniff` on ALL
  *    responses; a strict CSP on HTML (no inline scripts, ever).
  *
- * Methods: GET is the only supported method EXCEPT POST
- * /api/office/answer (D-1). Everything else non-GET (HEAD included) answers
- * 405 — the Mini App polls with GET only.
+ * Methods: GET is the only supported method EXCEPT POST /api/office/answer
+ * and POST /api/office/task (D-1). Everything else non-GET (HEAD included)
+ * answers 405 — the Mini App polls with GET only.
  *
  * Data (R8.1): `getOfficeState` is INJECTED — the server never imports the
  * live bot state at module load, which is what makes it testable with fake
@@ -66,8 +67,15 @@ import { buildSnapshot, type OfficeState } from "./snapshot.js";
 
 /** R2.2: initData older than 1 hour is rejected. */
 const MAX_AGE_SEC = 3600;
-/** D-3: the write route's JSON body is capped at 8 KB. */
-const ANSWER_MAX_BODY_BYTES = 8 * 1024;
+/** D-3: the write routes' JSON body is capped at 8 KB. */
+const WRITE_MAX_BODY_BYTES = 8 * 1024;
+/** C6: at most this many ACCEPTED tasks per user per window. */
+const TASK_RATE_LIMIT = 5;
+/** C6: the sliding window for the task rate limit (same shape as the
+ *  request-id window: 10 minutes). */
+const TASK_RATE_WINDOW_MS = 10 * 60_000;
+/** C2: the task text is 1..this many CODE POINTS (not UTF-16 units). */
+const TASK_MAX_TEXT_CODEPOINTS = 2_000;
 /** B6/D-7: a repeated requestId within this window returns the first result
  *  and does nothing else. */
 const REQUEST_ID_TTL_MS = 10 * 60_000;
@@ -145,6 +153,17 @@ export interface OfficeWriteBridge {
   ): Promise<{ result: string }>;
 }
 
+/**
+ * The narrow bot bridge a given task is applied through (spec 5.1/5.4: the
+ * SAME code path a task typed straight into the Manager chat uses —
+ * `bot.officeTask`, task C2; no logic is copied). `result` is the short
+ * outcome the app shows: "sent" (the Manager was idle) or "queued" with the
+ * queue position (the Manager is busy, D5/C5).
+ */
+export interface OfficeTaskBridge {
+  task(conv: ConvKey, text: string): Promise<{ result: "sent" | "queued"; position?: number }>;
+}
+
 export interface OfficeServerOptions {
   /** Port to bind on 127.0.0.1 (R2.4). 0 = pick a free one. */
   port: number;
@@ -171,12 +190,22 @@ export interface OfficeServerOptions {
    * task B3 lands the real `bot.officeAnswer`; tests inject a fake.
    */
   writeBridge: OfficeWriteBridge;
+  /**
+   * C2: the bridge tasks are applied through. index.ts wires a THROWING
+   * stub (→ 500 `internal_error`) until task C2 lands the real
+   * `bot.officeTask`; tests inject a fake.
+   */
+  taskBridge: OfficeTaskBridge;
 }
 
 /** Per-server internals: the options plus the request-id cache (B6), which
  *  is per-server so every server (and every test) starts with a clean one. */
 interface ServerInternals extends OfficeServerOptions {
   requestIdCache: Map<string, RequestIdEntry>;
+  /** C6: the task rate limit — per-user accepted-task timestamps,
+   *  per-server instance (like the request-id cache: every server, and
+   *  every test, starts with a clean one). */
+  taskRate: Map<number, number[]>;
 }
 
 export interface OfficeServer {
@@ -191,7 +220,7 @@ export interface OfficeServer {
  * is listening; rejects on bind failure (e.g. EADDRINUSE).
  */
 export async function startOfficeServer(opts: OfficeServerOptions): Promise<OfficeServer> {
-  const internals: ServerInternals = { ...opts, requestIdCache: new Map() };
+  const internals: ServerInternals = { ...opts, requestIdCache: new Map(), taskRate: new Map() };
   const server = createServer((req, res) => void handle(req, res, internals));
   await new Promise<void>((ok, fail) => {
     server.once("error", fail);
@@ -210,12 +239,21 @@ async function handle(req: IncomingMessage, res: ServerResponse, opts: ServerInt
   const send = (status: number, body: string | Buffer, headers: Record<string, string> = {}): void => {
     res.writeHead(status, { ...NO_STORE, ...headers }).end(body);
   };
-  // D-1: the ONE write route. Everything else stays GET-only.
+  // D-1: the TWO write routes. Everything else stays GET-only.
   if (req.method === "POST" && url.pathname === "/api/office/answer") {
     try {
       await apiAnswer(req, res, opts, send);
     } catch (e) {
       log(`office: answer request failed: ${e instanceof Error ? e.message : e}`);
+      send(500, JSON.stringify({ code: "internal_error" }), JSON_CT);
+    }
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/office/task") {
+    try {
+      await apiTask(req, res, opts, send);
+    } catch (e) {
+      log(`office: task request failed: ${e instanceof Error ? e.message : e}`);
       send(500, JSON.stringify({ code: "internal_error" }), JSON_CT);
     }
     return;
@@ -363,7 +401,7 @@ async function apiAnswer(
   if (!ct.includes("application/json")) {
     return send(400, JSON.stringify({ code: "bad_request" }), JSON_CT);
   }
-  const raw = await readCapped(req, ANSWER_MAX_BODY_BYTES);
+  const raw = await readCapped(req, WRITE_MAX_BODY_BYTES);
   if (raw === null) return send(413, JSON.stringify({ code: "body_too_large" }), JSON_CT);
   const parsed = parseAnswerBody(safeJsonParse(raw));
   if (!parsed) return send(400, JSON.stringify({ code: "bad_request" }), JSON_CT);
@@ -417,6 +455,105 @@ async function apiAnswer(
   requestIdSet(opts.requestIdCache, parsed.requestId, { status: 200, body: out, expiresAt: now + REQUEST_ID_TTL_MS });
   return send(200, out, JSON_CT);
 }
+/**
+ * The SECOND (and final) write route (spec C1–C8, D-1/D-2/D-3/D-6). Order
+ * matters and is pinned by the tests:
+ *
+ *   1. D-3: Content-Type application/json + a JSON body of at most 8 KB
+ *      (400 / 413) — and a well-formed task object (C2: text is
+ *      1..2000 CODE POINTS).
+ *   2. D-2: initData from the X-Telegram-Init-Data HEADER (never the URL),
+ *      then the SHARED access chain (R2.2 allow-list + ownership, exactly
+ *      as for reads; the "0" sentinel and the topic fallback are already
+ *      applied there).
+ *   3. D-6: the write switch — off → 403 `writes_disabled`.
+ *   4. C3: MANAGER-ONLY — the resolved conv must carry NO `worker` record
+ *      (topic and background workers all do; a manager conv never does)
+ *      → otherwise 403 `not_manager_conv`.
+ *   5. C6: the rate limit — more than 5 ACCEPTANCES per user per 10
+ *      minutes → 429 `rate_limited` with retryAfterSec. Every rejection
+ *      above (400/401/403/404) passes this line, so it consumes no slot;
+ *      the slot is committed only after the bridge reports success, so a
+ *      500 consumes none either (C6: only accepted requests count).
+ *   6. C7: the request-id cache — the SAME 10-min / 500-entry cache as the
+ *      answer route (a repeated id returns the first result). requestIds
+ *      are random per request, so an id crossing routes is a reuse, not a
+ *      collision — the first result wins either way.
+ *   7. C2: apply through the bot's own task path (no logic copied here);
+ *      C8: one `office_task` audit line that NEVER carries the text.
+ */
+async function apiTask(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: ServerInternals,
+  send: (status: number, body: string | Buffer, headers?: Record<string, string>) => void,
+): Promise<void> {
+  // 1. D-3: JSON only, content-type REQUIRED, body capped at 8 KB.
+  const ct = (req.headers["content-type"] ?? "").toLowerCase();
+  if (!ct.includes("application/json")) {
+    return send(400, JSON.stringify({ code: "bad_request" }), JSON_CT);
+  }
+  const raw = await readCapped(req, WRITE_MAX_BODY_BYTES);
+  if (raw === null) return send(413, JSON.stringify({ code: "body_too_large" }), JSON_CT);
+  const parsed = parseTaskBody(safeJsonParse(raw));
+  if (!parsed) return send(400, JSON.stringify({ code: "bad_request" }), JSON_CT);
+
+  // 2. D-2: initData in the header, then the shared chain — allow-list +
+  //    ownership EXACTLY as for reads.
+  const initData = req.headers["x-telegram-init-data"];
+  const acc = access(parsed.conv, typeof initData === "string" ? initData : null, opts);
+  if (!acc.ok) return send(acc.status, JSON.stringify({ error: acc.error }), JSON_CT);
+
+  // 3. D-6: the write switch (default off).
+  if (opts.writeEnabled !== true) {
+    audit({ action: "office_denied", userId: acc.userId, chatId: acc.convKey, meta: { reason: "writes_disabled" } });
+    return send(403, JSON.stringify({ code: "writes_disabled" }), JSON_CT);
+  }
+
+  // 4. C3: manager-only — a worker conv (topic OR background) always
+  //    carries a `worker` record; a manager conv never does.
+  if (acc.state.convs[acc.convKey].worker) {
+    audit({ action: "office_denied", userId: acc.userId, chatId: acc.convKey, meta: { reason: "not_manager_conv" } });
+    return send(403, JSON.stringify({ code: "not_manager_conv" }), JSON_CT);
+  }
+
+  // 5. C6: the rate limit.
+  const now = Date.now();
+  const retryAfterSec = taskRatePeek(opts.taskRate, acc.userId, now);
+  if (retryAfterSec !== null) {
+    return send(429, JSON.stringify({ code: "rate_limited", retryAfterSec }), JSON_CT);
+  }
+
+  // 6. C7: replay protection — the SHARED request-id cache (see the
+  //    function note; a cached hit consumes no rate-limit slot).
+  const cached = requestIdGet(opts.requestIdCache, parsed.requestId, now);
+  if (cached) return send(cached.status, cached.body, JSON_CT);
+
+  // 7. C2: apply through the bot's own task path (no logic copied here).
+  const { result, position } = await opts.taskBridge.task(acc.convKey, parsed.text);
+
+  // C6: only an ACCEPTED (200) task consumes a slot — the commit happens
+  // here, after the bridge resolved.
+  taskRateCommit(opts.taskRate, acc.userId, Date.now());
+
+  // C8: the audit line carries the user id, the conv, the text LENGTH and
+  // the outcome (+ queue position) — NEVER the text itself (C8).
+  audit({
+    action: "office_task",
+    userId: acc.userId,
+    chatId: acc.convKey,
+    outcome: result,
+    meta: {
+      length: Array.from(parsed.text).length,
+      ...(position !== undefined ? { position } : {}),
+    },
+  });
+
+  const out = JSON.stringify({ ok: true, result, ...(position !== undefined ? { position } : {}) });
+  requestIdSet(opts.requestIdCache, parsed.requestId, { status: 200, body: out, expiresAt: Date.now() + REQUEST_ID_TTL_MS });
+  return send(200, out, JSON_CT);
+}
+
 
 /** Read at most `maxBytes` from the request body; null when it is larger
  *  (D-3: 413 before the body is read to completion). */
@@ -503,6 +640,30 @@ function parseAnswerBody(body: unknown): ParsedAnswer | undefined {
   }
   return { conv, promptId, index, choice, requestId };
 }
+/** The accepted task body (spec C2/C3): `{ conv, text, requestId }`.
+ *  `text` is 1..2000 CODE POINTS — counted with Array.from, so an astral
+ *  character (one code point, two UTF-16 units) counts once, not twice.
+ *  Anything else → undefined → 400. */
+interface ParsedTask {
+  conv: string;
+  text: string;
+  requestId: string;
+}
+
+function parseTaskBody(body: unknown): ParsedTask | undefined {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+  const o = body as Record<string, unknown>;
+  const conv = o.conv;
+  const text = o.text;
+  const requestId = o.requestId;
+  if (typeof conv !== "string" || conv.length === 0 || conv.length > 128) return undefined;
+  if (typeof requestId !== "string" || requestId.length === 0 || requestId.length > 128) return undefined;
+  if (typeof text !== "string") return undefined;
+  const codePoints = Array.from(text).length; // C2: code points, not UTF-16
+  if (codePoints === 0 || codePoints > TASK_MAX_TEXT_CODEPOINTS) return undefined;
+  return { conv, text, requestId };
+}
+
 
 // ── Request-id cache (B6/D-7) ────────────────────────────────────────────────
 
@@ -531,6 +692,29 @@ function requestIdSet(cache: Map<string, RequestIdEntry>, id: string, entry: Req
   }
   cache.set(id, entry);
 }
+/**
+ * C6: the task rate limit — at most TASK_RATE_LIMIT accepted tasks per
+ * user per TASK_RATE_WINDOW_MS (a sliding window of acceptance timestamps,
+ * per user, per server instance — like the request-id cache).
+ * `taskRatePeek` reports the SECONDS until the user's oldest slot frees
+ * (null = room left) without recording anything; `taskRateCommit` records
+ * an ACCEPTED task. A 400/401/403/404 never reaches either, and a bridge
+ * failure (500) commits nothing: only 200s count (C6).
+ */
+function taskRatePeek(limit: Map<number, number[]>, userId: number, now: number): number | null {
+  const t = (limit.get(userId) ?? []).filter((x) => now - x < TASK_RATE_WINDOW_MS);
+  if (t.length < TASK_RATE_LIMIT) return null;
+  limit.set(userId, t); // keep the pruned window
+  const retryAfterSec = Math.ceil((t[0] + TASK_RATE_WINDOW_MS - now) / 1000);
+  return Math.max(1, retryAfterSec);
+}
+
+function taskRateCommit(limit: Map<number, number[]>, userId: number, at: number): void {
+  const t = limit.get(userId) ?? [];
+  t.push(at);
+  limit.set(userId, t);
+}
+
 
 // ── Conv resolution helpers (shared access chain) ────────────────────────────
 
