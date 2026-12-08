@@ -9,7 +9,7 @@ import { Bot } from "./bot.js";
 import { log, warn, error } from "./logger.js";
 import { registeredPrefixes } from "./callbacks.js";
 import { configureAudit } from "./audit.js";
-import { startOfficeServer, type OfficeServer, type OfficeWriteBridge } from "./office/server.js";
+import { startOfficeServer, type OfficeServer, type OfficeWriteBridge, type OfficeTaskBridge } from "./office/server.js";
 import type { ConvKey } from "./conv.js";
 import net from "node:net";
 
@@ -111,6 +111,15 @@ async function main(): Promise<void> {
         throw new Error("office answer bridge not implemented yet (task B3)");
       },
     };
+    // C1: the task bridge is wired as a THROWING stub — unlike the answer
+    // stub there is no "no pending prompt" pre-check a task could fail on,
+    // so throwing (→ 500 { code: internal_error } via the server handler)
+    // is the honest behavior until task C2 lands the real bot.officeTask.
+    const officeTaskBridge: OfficeTaskBridge = {
+      task: async () => {
+        throw new Error("office task bridge not implemented yet (task C2)");
+      },
+    };
     office = await startOfficeServer({
       port: cfg.officePort,
       botToken: cfg.telegramToken,
@@ -119,6 +128,7 @@ async function main(): Promise<void> {
       getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot), activity: bot.officeActivityMap() }),
       writeEnabled: cfg.officeWrite,
       writeBridge: officeWriteBridge,
+      taskBridge: officeTaskBridge,
     });
   } else {
     log(`office: disabled (OPENCODE_TG_OFFICE=${cfg.office ? 1 : 0}, OPENCODE_TG_OFFICE_PORT=${cfg.officePort})`);
