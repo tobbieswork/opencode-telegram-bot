@@ -19,16 +19,21 @@
  *             text. drawText() falls back to the bitmap while the woff2 is
  *             still loading.
  *
- * Layout (internal resolution 384x256, spec R7.1/R7.4):
+ * Layout (internal resolution 384x448, portrait, spec R7.1/R7.4):
  *   wall y 0..75 (6 wall screens: 3 real R6.1 + 3 decorative, + coffee prop)
- *   floor y 76..255, checker tiles
- *   8 desk slots, 2 rows of 4 (spec decision 8): back row y0=88, front y0=164
- *   "+N MORE" placard: bottom-right floor corner (R3.4)
+ *   floor y 76..311, checker tiles, a carpet under each desk row
+ *   8 desk slots, 2 rows of 4 (spec decision 8): back row y0=104, front y0=214
+ *   lounge y 312..447 (decoration only): bookshelf, water cooler, sofa on a
+ *   rug, coffee table, floor lamp, server rack, vending machine, plants
+ *   "+N MORE" placard: bottom-right lounge corner (R3.4)
  */
 (function (global) {
   "use strict";
 
-  const W = 384, H = 256, WALL_H = 76;
+  /* Portrait-friendly 384x448 (was 384x256): fills a phone screen instead of
+   * a letterboxed strip, with wider corridors and a lounge (y 312..447). */
+  const W = 384, H = 448, WALL_H = 76;
+  const LOUNGE_Y = 312;
 
   /* ---- palette: the room is dark in BOTH Telegram themes (R7.2) ---- */
   const PALETTE = {
@@ -93,7 +98,7 @@
   };
 
   /* ---- slot geometry (2 rows of 4, 96px cells) ---- */
-  const ROW_Y = [88, 164];
+  const ROW_Y = [104, 214];
   const SLOT_X = (i) => (i % 4) * 96 + 8;
   const SLOT_Y = (i) => ROW_Y[i >> 2];
   /* Hit rects for the detail panel (R4): desk area incl. name plate. */
@@ -443,12 +448,13 @@
    * LIMITATION: the remaining sessions are NOT in the snapshot (R8.4 caps it),
    * so this tile is display-only — it cannot open a list of them. */
   function drawMoreTile(ctx, n, t) {
-    px(ctx, 318, 232, 60, 18, PALETTE.plate);
-    px(ctx, 318, 232, 60, 1, PALETTE.amberDim);
-    px(ctx, 318, 249, 60, 1, PALETTE.amberDim);
-    px(ctx, 318, 232, 1, 18, PALETTE.amberDim);
-    px(ctx, 377, 232, 1, 18, PALETTE.amberDim);
-    drawText(ctx, "+" + n + " MORE", 348, 237, PALETTE.amber, true, "center");
+    const y = 424;
+    px(ctx, 318, y, 60, 18, PALETTE.plate);
+    px(ctx, 318, y, 60, 1, PALETTE.amberDim);
+    px(ctx, 318, y + 17, 60, 1, PALETTE.amberDim);
+    px(ctx, 318, y, 1, 18, PALETTE.amberDim);
+    px(ctx, 377, y, 1, 18, PALETTE.amberDim);
+    drawText(ctx, "+" + n + " MORE", 348, y + 5, PALETTE.amber, true, "center");
   }
 
   /* ---- BOT character (R5): a little robot, same 1px fillRect style ----
@@ -493,20 +499,161 @@
     if (reduce || ((t / 500 | 0) % 2) === 0) px(ctx, x, y - 16, 1, 1, BOT_COLORS.tip);
   }
 
+  /* ---- decoration (purely visual; never carries bot data, R6.2) ----
+   * Everything sits OFF the BOT's corridor legs (app.js WAYPOINTS):
+   * corridors at feet y 80 / 196 / 288 / 330, verticals at x 24/96/192/288/360.
+   * Edge plants live at x < 17 and x > 367; lounge furniture at y >= 338. */
+  const DECOR = {
+    carpet: "#1f2340", carpetEdge: "#2a2f55",
+    wood: "#2b2421", woodLine: "#241e1b", woodHi: "#332b27",
+    leaf: "#3f9a55", leafHi: "#63c374", leafDark: "#2b6b3c",
+    pot: "#a0583a", potHi: "#c06e4a",
+    sofa: "#2f7f86", sofaHi: "#3fa0a8", sofaDark: "#225c61",
+    rug: "#5a2f4f", rugEdge: "#7d4370", rugDot: "#9b5a8b",
+    metal: "#4a5470", metalHi: "#6a7697", metalDark: "#323a52",
+    water: "#8fd3f4", lamp: "#ffd76a",
+  };
+
+  /* floor layer: carpets under the desk rows + the lounge's wooden floor */
+  function drawCarpets(ctx) {
+    for (const ry of ROW_Y) {
+      px(ctx, 0, ry - 8, W, 62, DECOR.carpet);
+      px(ctx, 0, ry - 8, W, 1, DECOR.carpetEdge);
+      px(ctx, 0, ry + 53, W, 1, DECOR.carpetEdge);
+    }
+    px(ctx, 0, LOUNGE_Y, W, H - LOUNGE_Y, DECOR.wood);
+    for (let y = LOUNGE_Y; y < H; y += 8) {
+      px(ctx, 0, y, W, 1, DECOR.woodLine);
+      for (let x = ((y / 8) & 1) ? 20 : 52; x < W; x += 64) px(ctx, x, y, 1, 8, DECOR.woodLine);
+    }
+    px(ctx, 0, LOUNGE_Y, W, 2, DECOR.woodHi);
+  }
+
+  function plant(ctx, x, y, t, reduce, big) {
+    /* pot (feet at y), leaves sway 1px every ~1.6 s */
+    const sway = reduce ? 0 : ((t / 1600 | 0) % 2);
+    const pw = big ? 12 : 10, ph = big ? 9 : 7;
+    px(ctx, x - (pw >> 1), y - ph, pw, ph, DECOR.pot);
+    px(ctx, x - (pw >> 1), y - ph, pw, 2, DECOR.potHi);
+    const top = y - ph;
+    px(ctx, x - 1, top - 6, 2, 6, DECOR.leafDark);
+    px(ctx, x - 6 + sway, top - 10, 5, 4, DECOR.leaf);
+    px(ctx, x + 1 + sway, top - 12, 5, 4, DECOR.leaf);
+    px(ctx, x - 3, top - 15, 5, 4, DECOR.leafHi);
+    if (big) {
+      px(ctx, x - 7 + sway, top - 18, 5, 4, DECOR.leaf);
+      px(ctx, x + 2 + sway, top - 20, 5, 4, DECOR.leafHi);
+      px(ctx, x - 2, top - 23, 4, 4, DECOR.leaf);
+    }
+  }
+
+  function drawEdgePlants(ctx, t, reduce) {
+    plant(ctx, 9, 176, t, reduce, false);
+    plant(ctx, 375, 176, t, reduce, false);
+    plant(ctx, 9, 284, t, reduce, false);
+    plant(ctx, 375, 284, t, reduce, false);
+  }
+
+  function drawLounge(ctx, t, reduce) {
+    /* bookshelf */
+    px(ctx, 10, 340, 40, 64, DECOR.metalDark);
+    px(ctx, 12, 342, 36, 60, "#1b1f30");
+    const books = ["#d9b23c", "#5c8ce0", "#d46a5a", "#4cc38a", "#8a6fd8", "#e8804c", "#3db8d4"];
+    for (let s = 0; s < 3; s++) {
+      const sy = 344 + s * 20;
+      let bx = 14;
+      for (let b = 0; bx < 44; b++) {
+        const bw = 3 + ((s * 7 + b * 3) % 3), bh = 12 + ((s + b) % 4);
+        px(ctx, bx, sy + 16 - bh, bw, bh, books[(s * 3 + b) % books.length]);
+        bx += bw + 1;
+      }
+      px(ctx, 12, sy + 16, 36, 2, DECOR.metal);
+    }
+    /* water cooler */
+    px(ctx, 62, 344, 12, 14, DECOR.water);
+    px(ctx, 64, 346, 3, 8, "#c6ecfb");
+    px(ctx, 60, 358, 16, 44, "#c8d2e8");
+    px(ctx, 60, 358, 16, 2, "#e8edf7");
+    px(ctx, 66, 372, 4, 3, DECOR.metalDark);
+    px(ctx, 62, 400, 12, 4, DECOR.metal);
+
+    /* rug + sofa + coffee table */
+    px(ctx, 112, 362, 160, 70, DECOR.rugEdge);
+    px(ctx, 115, 365, 154, 64, DECOR.rug);
+    for (let x = 122; x < 266; x += 12) px(ctx, x, 428, 2, 2, DECOR.rugDot);
+    px(ctx, 134, 344, 116, 14, DECOR.sofaDark);       /* back */
+    px(ctx, 134, 344, 116, 2, DECOR.sofaHi);
+    px(ctx, 134, 358, 116, 14, DECOR.sofa);           /* seat */
+    px(ctx, 172, 358, 1, 12, DECOR.sofaDark);
+    px(ctx, 211, 358, 1, 12, DECOR.sofaDark);
+    px(ctx, 128, 348, 8, 26, DECOR.sofaDark);         /* arms */
+    px(ctx, 248, 348, 8, 26, DECOR.sofaDark);
+    px(ctx, 140, 350, 14, 8, "#d9b23c");              /* cushion */
+    px(ctx, 162, 392, 60, 4, DECOR.woodHi);           /* coffee table */
+    px(ctx, 162, 396, 60, 8, "#4c3d2e");
+    px(ctx, 166, 404, 3, 6, "#3a2f24");
+    px(ctx, 215, 404, 3, 6, "#3a2f24");
+    px(ctx, 172, 387, 5, 5, PALETTE.cup);             /* mug */
+    px(ctx, 173, 388, 3, 1, "#4a2f1d");
+    if (!reduce) px(ctx, 174, 383 - ((t / 450 | 0) % 2), 1, 1, "#7c8aa5");
+    px(ctx, 194, 386, 14, 6, "#5c8ce0");              /* laptop */
+    px(ctx, 195, 387, 12, 4, (reduce || t % 1400 < 900) ? "#16203a" : "#22305a");
+
+    /* floor lamp */
+    /* soft glow: three nested low-alpha boxes instead of one hard square */
+    px(ctx, 256, 334, 20, 16, "rgba(255,215,106,0.05)");
+    px(ctx, 258, 335, 16, 12, "rgba(255,215,106,0.06)");
+    px(ctx, 259, 336, 14, 9, "rgba(255,215,106,0.08)");
+    px(ctx, 260, 338, 12, 6, DECOR.lamp);
+    px(ctx, 265, 344, 2, 52, DECOR.metal);
+    px(ctx, 260, 396, 12, 3, DECOR.metalDark);
+
+    /* server rack with blinking LEDs */
+    px(ctx, 288, 338, 30, 74, DECOR.metalDark);
+    for (let u = 0; u < 6; u++) {
+      const uy = 342 + u * 11;
+      px(ctx, 291, uy, 24, 9, "#1b1f30");
+      px(ctx, 293, uy + 3, 10, 1, DECOR.metal);
+      const on = reduce || ((t / 300 | 0) + u * 3) % 5 !== 0;
+      px(ctx, 307, uy + 3, 2, 2, on ? PALETTE.green : PALETTE.greenBg);
+      px(ctx, 311, uy + 3, 2, 2, (u === 2 && !reduce && (t / 700 | 0) % 2) ? PALETTE.amber : PALETTE.greenBg);
+    }
+
+    /* vending machine */
+    px(ctx, 328, 338, 48, 76, "#3a2347");
+    px(ctx, 331, 341, 30, 52, "#141826");
+    const snacks = ["#d46a5a", "#d9b23c", "#4cc38a", "#5c8ce0", "#c46bc4", "#e8804c"];
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) {
+      px(ctx, 333 + c * 7, 344 + r * 12, 5, 8, snacks[(r * 4 + c) % snacks.length]);
+    }
+    px(ctx, 364, 344, 9, 14, DECOR.metal);
+    px(ctx, 366, 362, 5, 2, PALETTE.gold);
+    px(ctx, 333, 398, 26, 8, "#0a0e18");
+    drawBitmapText(ctx, "SNACKS", 334, 408 - 1, "#c46bc4", 1);
+
+    /* trash can + big corner plant */
+    px(ctx, 86, 424, 12, 16, DECOR.metal);
+    px(ctx, 85, 422, 14, 3, DECOR.metalHi);
+    px(ctx, 89, 418, 4, 4, "#c8d2e8");
+    plant(ctx, 22, 442, t, reduce, true);
+  }
+
   /* ---- the whole room, one pass per frame (5.4: 8 fps, throttled in app) ----
    * view: { t, reduce, fontReady, deskAt[8], more, wall, bot }
    *   wall (R6.1): { agentsOn, agentsRunning, missionSince, lastError, now }
    *   bot  (R5):   { x, y, frame, mode } — feet anchor, cycle frame, mode.
    * The BOT is drawn in its corridor band so it is occluded correctly:
    * 0 = behind the back row (incl. the coffee pose), 1 = between the rows,
-   * 2 = in front of the front row (waypoints only land on y 80/156/232). */
+   * 2 = in front of the front row (waypoints only land on y 80/196/288/330). */
   function drawRoom(ctx, view) {
     const { t, reduce, deskAt, more, wall, bot } = view;
     setFontReady(view.fontReady);
     px(ctx, 0, 0, W, H, PALETTE.roomBg);
     drawFloor(ctx);
+    drawCarpets(ctx);
     drawWall(ctx, t, reduce, wall);
-    const band = bot ? (bot.y < 120 ? 0 : bot.y < 200 ? 1 : 2) : -1;
+    drawEdgePlants(ctx, t, reduce);
+    const band = bot ? (bot.y < ROW_Y[0] + 20 ? 0 : bot.y < ROW_Y[1] + 20 ? 1 : 2) : -1;
     if (band === 0) drawBot(ctx, bot, t, reduce);
     for (let i = 0; i < 4; i++) {
       if (deskAt[i]) drawDesk(ctx, i, deskAt[i], t, reduce);
@@ -518,6 +665,7 @@
       else drawEmptyDesk(ctx, i);
     }
     if (band === 2) drawBot(ctx, bot, t, reduce);
+    drawLounge(ctx, t, reduce); /* below the lounge corridor: always in front */
     if (more > 0) drawMoreTile(ctx, more);
   }
 

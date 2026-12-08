@@ -20,18 +20,18 @@
     background: var(--tg-theme-bg-color, #0b0e14);
   }
   body { display: flex; align-items: center; justify-content: center; overflow: hidden; }
-  /* 384:256 letterboxed to the viewport; crisp at 360px wide, scales up on
+  /* 384:448 (portrait) letterboxed to the viewport; crisp at 360px wide, scales up on
      desktop (R7.1/R7.4). */
   #room {
     display: block;
-    width: min(100vw, 150vh);
-    aspect-ratio: 384 / 256;
+    width: min(100vw, 85.7vh);
+    aspect-ratio: 384 / 448;
     image-rendering: crisp-edges;
     image-rendering: pixelated;
     touch-action: manipulation;
     cursor: pointer;
   }
-  @supports (width: 1dvh) { #room { width: min(100vw, 150dvh); } }
+  @supports (width: 1dvh) { #room { width: min(100vw, 85.7dvh); } }
   #diag-btn {
     position: fixed; bottom: 8px; left: 8px; z-index: 20;
     width: 26px; height: 26px; border-radius: 50%;
@@ -95,7 +95,7 @@
 </style>
 </head>
 <body>
-<canvas id="room" width="384" height="256" role="img"
+<canvas id="room" width="384" height="448" role="img"
   aria-label="Phòng điều hành — office control room"></canvas>
 <div id="offline" hidden></div>
 <button id="diag-btn" type="button" aria-label="Diagnostics" title="Diagnostics">ⓘ</button>
