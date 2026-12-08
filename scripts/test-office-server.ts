@@ -229,12 +229,32 @@ async function main(): Promise<void> {
       check("4c: conv 0 → the user's own manager office (200)", r.status === 200, `status ${r.status}`);
       check("4c: …with that office's workers", snap.desks.some((d: { id: string }) => d.id === "w:cart-api"), JSON.stringify(snap.desks.map((d: { id: string }) => d.id)));
 
-      // Only Bob's manager exists (two-manager rule does not apply: one
-      // manager, but created by someone else) → the single-manager case.
+      // Two chats, neither created by Alice → no own chat, and not a
+      // single-chat state either → the fallback must not guess → 404.
       const realConvs = state.convs;
       state.convs = { "7654321": realConvs["7654321"], "5555555": { manager: true, createdBy: 42 } };
       const r2 = await fetch(api({ conv: "0", initData: validInitData(ALICE) }));
       check("4c: no manager of this user among several → still 404", r2.status === 404, `status ${r2.status}`);
+      state.convs = realConvs;
+    }
+
+    // ── 4d. LIVE shape (2026-12-08 regression): a root conv carrying
+    //        createdBy + sessionID but NO `manager` flag — long-lived root
+    //        convs predate the flag — conv "0" must still resolve it ───────
+    {
+      const realConvs = state.convs;
+      state.convs = {
+        "9999999": { sessionID: "ses_live_root", createdBy: ALICE, lastRelayedTime: NOW - 30_000 },
+        "9999999:55": { worker: mkWorker("live-worker", "idle") },
+      };
+      const r = await fetch(api({ conv: "0", initData: validInitData(ALICE) }));
+      const snap = JSON.parse(await r.text());
+      check("4d: conv 0 resolves a flag-less root conv (live shape) → 200", r.status === 200, `status ${r.status}`);
+      check(
+        "4d: …serving that root's snapshot (manager desk + its worker)",
+        snap.desks.some((d: { id: string }) => d.id === "manager") && snap.desks.some((d: { id: string }) => d.id === "w:live-worker"),
+        JSON.stringify(snap.desks.map((d: { id: string }) => d.id)),
+      );
       state.convs = realConvs;
     }
 

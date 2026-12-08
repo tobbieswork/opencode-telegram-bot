@@ -16,7 +16,7 @@
  *  - initData is verified against the bot token, max age 1 h (R2.2); the
  *    verified user id must be in the allow-list.
  *  - Ownership: the snapshot is built only for a conv the verified user drives
- *    (`createdBy`), or when state holds exactly one manager conv (the
+ *    (`createdBy`), or when state holds exactly one chat conv (the
  *    single-user case).
  *  - Every failed check → 401/403 + an `office_denied` audit line carrying the
  *    REASON ONLY — never the initData (R2.3). Unknown conv (auth ok) → 404.
@@ -190,7 +190,7 @@ async function apiOffice(
   // apps, not from the /office button, and sends the sentinel "0". Serve the
   // verified user's OWN manager office (or the only one, single-user case).
   if (!cs && conv === "0") {
-    const own = ownManagerConv(state, v.userId);
+    const own = defaultOfficeConv(state, v.userId);
     if (own) {
       convKey = own;
       cs = state.convs[own];
@@ -212,14 +212,22 @@ async function apiOffice(
 }
 
 /**
- * True when state holds exactly one manager conversation — the single-user
- * case where the allow-list alone is the access control (5.5).
+ * The office a verified user gets when the app asks for conv "0" (opened
+ * without a start param — bot profile / menu / recent apps): their own
+ * chat's ROOT conv (top-level key, no `:topic` suffix) matched by
+ * `createdBy`, or the state's only chat when there is exactly one (the
+ * single-user case where the allow-list alone is the access control).
+ * Deliberately does NOT filter on `ChatState.manager`: that flag is a
+ * session-creation marker, absent on long-lived root convs (live regression
+ * 2026-12-08: the flag filter resolved nothing in production state).
  */
-function ownManagerConv(state: OfficeState, userId: number): string | undefined {
-  const managers = Object.entries(state.convs).filter(([, s]) => s.manager);
-  const mine = managers.find(([, s]) => s.createdBy === userId);
+function defaultOfficeConv(state: OfficeState, userId: number): string | undefined {
+  const roots = Object.entries(state.convs)
+    .filter(([k]) => !k.includes(":"))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const mine = roots.find(([, s]) => s.createdBy === userId);
   if (mine) return mine[0];
-  return managers.length === 1 ? managers[0][0] : undefined;
+  return roots.length === 1 ? roots[0][0] : undefined;
 }
 
 function singleManagerConv(state: OfficeState): boolean {
