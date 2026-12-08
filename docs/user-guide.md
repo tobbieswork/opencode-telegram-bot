@@ -240,6 +240,24 @@ mỗi ~3 giây khi app mở.
   gõ thủ công.
 - Chạm vào một bàn để xem chi tiết + nút **Open topic** (mở thẳng topic của
   phiên đó).
+- **Bong bóng hoạt động**: khi phiên đang chạy, tên thao tác hiện tạm trên
+  đầu bàn (ví dụ `Reading src/bot.ts`); màn hình đỏ **LAST ERROR** trên tường
+  chạm được — chạm vào xem chi tiết lỗi gần nhất, chạm ra ngoài để đóng.
+- **Trả lời câu hỏi chờ ngay tại bàn**: khi một bàn đang `Waiting` cho câu hỏi
+  (chọn đáp án / nhập tay / xin quyền), chạm vào bàn đó → bảng hỏi hiện ra →
+  bấm thẳng đáp án (hoặc **Cho phép / Từ chối** với quyền). Thẻ trong Telegram
+  cập nhật y hệt như bấm nút trên thẻ; nếu câu hỏi đã được trả lời ở chat thì
+  nó tự biến mất ở lần làm mới sau.
+- **Giao việc cho Manager**: bảng trắng **"+ NEW TASK"** trên tường (cạnh bàn
+  Manager) hoặc nút **Giao việc** trong panel bàn Manager → gõ nội dung việc
+  (tối đa 2000 ký tự) → xác nhận. Manager đang bận thì việc vào hàng đợi và
+  app báo "Đang chờ, vị trí N".
+- **ⓘ panel chẩn đoán**: nút ⓘ góc dưới-trái (hoặc mở app với `?debug=1`) —
+  hiện conversation key + nguồn của nó, SDK/initData, kết quả poll gần nhất;
+  dùng khi phòng báo offline/lỗi.
+  (Hai tính năng trả lời và giao việc cần `OPENCODE_TG_OFFICE_WRITE=1` —
+  khi tắt, phòng ở chế độ chỉ đọc: không có nút trả lời, bảng trắng hay nút
+  "Giao việc".)
 - **Yêu cầu:** điện thoại phải đang nối **tailnet** (app Tailscale) — app chỉ
   phục vụ nội bộ qua Tailscale Serve.
 
@@ -250,7 +268,7 @@ mỗi ~3 giây khi app mở.
 | `OPENCODE_TG_OFFICE` | tắt | Bật/tắt chức năng (`1` để bật) |
 | `OPENCODE_TG_OFFICE_PORT` | `0` | Port HTTP của office server (bind `127.0.0.1`); `0` = không chạy server |
 | `OPENCODE_TG_OFFICE_URL` | trống | URL công khai (HTTPS, qua Tailscale Serve) — phải khớp URL Mini App đăng trong BotFather |
-| `OPENCODE_TG_OFFICE_WRITE` | tắt | `1` = bật tính năng trả lời câu hỏi chờ ngay trong phòng (mặc định tắt: các nút trả lời bị ẩn) |
+| `OPENCODE_TG_OFFICE_WRITE` | tắt | `1` = bật trả lời câu hỏi chờ + giao việc cho Manager ngay trong phòng (mặc định tắt: nút trả lời, bảng trắng và nút "Giao việc" bị ẩn) |
 
 Sau khi sửa `.env`: `systemctl --user restart opencode-bot`.
 
