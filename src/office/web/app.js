@@ -604,6 +604,8 @@ const diag = (function buildDiag() {
     }],
     ["url", () => location.href.slice(0, 90)],
     ["last poll", () => state.lastPoll || "-"],
+    ["last write", () => state.lastWrite || "-"],
+    ["showConfirm", () => (tg && typeof tg.showConfirm === "function") ? "sdk" : "none"],
   ];
   const cells = rows.map(([label, get]) => {
     const dt = document.createElement("dt");
@@ -1010,6 +1012,7 @@ async function sendAnswer(choice) {
   }
 
   state.qInFlight = true;
+  state.lastWrite = "answer: fetching";
   syncQButtons();
   const body = { conv: state.conv, promptId: p.id, requestId: newRequestId() };
   if (p.kind === "form") body.index = p.index;
@@ -1028,6 +1031,7 @@ async function sendAnswer(choice) {
     });
     let data = {};
     try { data = await res.json(); } catch { /* non-JSON body */ }
+    state.lastWrite = "answer: status=" + res.status + " code=" + (data.code || data.result || "-");
     state.qInFlight = false;
     if (res.status === 200) {
       haptic(true);
@@ -1060,6 +1064,7 @@ async function sendAnswer(choice) {
       pollNow();
     }
   } catch {
+    state.lastWrite = "answer: network-error";
     state.qInFlight = false;
     haptic(false);
     closePanel();
@@ -1144,11 +1149,13 @@ async function sendTask() {
     return;
   }
   /* D2: Telegram's native confirm before a write; desktop has no SDK. */
+  state.lastWrite = "task: confirm";
   if (tg && typeof tg.showConfirm === "function") {
     let ok = false;
     try { ok = await tg.showConfirm(L.confirmTask, L.send); } catch { ok = true; }
-    if (!ok) return;
+    if (!ok) { state.lastWrite = "task: confirm-cancelled"; return; }
   }
+  state.lastWrite = "task: fetching";
   state.tbInFlight = true;
   syncTbButtons();
   showTbStatus("", "");
@@ -1166,6 +1173,7 @@ async function sendTask() {
     });
     let data = {};
     try { data = await res.json(); } catch { /* non-JSON body */ }
+    state.lastWrite = "task: status=" + res.status + " code=" + (data.code || data.result || "-");
     state.tbInFlight = false;
     if (res.status === 200) {
       haptic(true);
@@ -1196,6 +1204,7 @@ async function sendTask() {
       pollNow();
     }
   } catch {
+    state.lastWrite = "task: network-error";
     state.tbInFlight = false;
     haptic(false);
     closeTaskbox();
