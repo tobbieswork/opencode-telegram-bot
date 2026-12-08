@@ -37,14 +37,15 @@ function mkWorker(name: string, status: WorkerStatus, updatedAt: number, extra: 
   };
   const snap = buildSnapshot(state, convKey, NOW);
   const expected = {
-    version: 1,
+    version: 2,
     now: NOW,
     bot: { busy: false },
     wall: { agentsOn: 1, agentsRunning: 0, missionSince: null, lastError: null },
     desks: [{ id: "manager", kind: "manager", name: "Manager", status: "idle", updatedAt: null }],
     more: 0,
+    canWrite: false,
   };
-  check("manager-only: exact snapshot shape", JSON.stringify(snap) === JSON.stringify(expected), JSON.stringify(snap));
+  check("manager-only: exact snapshot shape (v2)", JSON.stringify(snap) === JSON.stringify(expected), JSON.stringify(snap));
 }
 
 // ── 2. Mixed worker statuses: each of the 6 maps correctly ─────────────────
@@ -181,14 +182,15 @@ function mkWorker(name: string, status: WorkerStatus, updatedAt: number, extra: 
   }
   check("unknown conv: does not throw", !threw);
   const expected = {
-    version: 1,
+    version: 2,
     now: NOW,
     bot: { busy: false },
     wall: { agentsOn: 0, agentsRunning: 0, missionSince: null, lastError: null },
     desks: [] as Desk[],
     more: 0,
+    canWrite: false,
   };
-  check("unknown conv: valid empty snapshot", !threw && JSON.stringify(snap) === JSON.stringify(expected), JSON.stringify(snap));
+  check("unknown conv: valid empty snapshot (v2)", !threw && JSON.stringify(snap) === JSON.stringify(expected), JSON.stringify(snap));
 }
 
 // ── 8. Manager turn state → desk status, busy, missionSince ────────────────
@@ -307,6 +309,83 @@ function mkWorker(name: string, status: WorkerStatus, updatedAt: number, extra: 
   convs[`${convKey}:8`] = { worker: mkWorker("b7", "idle", NOW - 100) };
   const snap9 = buildSnapshot({ convs, running: {} }, convKey, NOW);
   check("boundary: 9 desks → more 1", snap9.desks.length === 8 && snap9.more === 1, `${snap9.desks.length}/${snap9.more}`);
+}
+
+
+// ── 14. v2: activity labels (office-interactions spec, task A1) ─────────────
+{
+  const convKey = "123456";
+  const state: OfficeState = {
+    convs: { [convKey]: { manager: true, sessionID: "ses_m1", directory: "/home/u/proj" } },
+    running: { [convKey]: NOW - 5_000 },
+    activity: { [convKey]: "Reading src/bot.ts" },
+  };
+  const snap = buildSnapshot(state, convKey, NOW);
+  const mgr = snap.desks.find((d) => d.kind === "manager");
+  check("v2: version is 2", snap.version === 2, String(snap.version));
+  check("v2: canWrite defaults to false", snap.canWrite === false, JSON.stringify(snap.canWrite));
+  check("v2: running manager shows its activity label", mgr?.activity === "Reading src/bot.ts", JSON.stringify(mgr?.activity));
+  const idleSnap = buildSnapshot({ ...state, running: {} }, convKey, NOW);
+  check("v2: activity cleared when the turn ends (idle manager)", idleSnap.desks[0].activity == null, JSON.stringify(idleSnap.desks[0].activity));
+  const optsSnap = buildSnapshot(state, convKey, NOW, { canWrite: true });
+  check("v2: canWrite passthrough (write switch on)", optsSnap.canWrite === true, JSON.stringify(optsSnap.canWrite));
+}
+
+{
+  const convKey = "-1001234567890";
+  const convs: StateMap = {
+    [convKey]: { manager: true },
+    [`${convKey}:1`]: { worker: mkWorker("w-act", "running", NOW - 100) },
+    [`${convKey}:2`]: { worker: mkWorker("w-idle", "idle", NOW - 200) },
+    [`${convKey}:3`]: { worker: mkWorker("w-sec", "running", NOW - 300) },
+  };
+  const long = `Reading ${"x".repeat(200)}`;
+  const snap = buildSnapshot(
+    { convs, running: {}, activity: { [`${convKey}:1`]: long, [`${convKey}:2`]: "Stale label", [`${convKey}:3`]: `token ${GH_PAT} here` } },
+    convKey, NOW,
+  );
+  const act = snap.desks.find((d) => d.id === "w:w-act");
+  const idle = snap.desks.find((d) => d.id === "w:w-idle");
+  const sec = snap.desks.find((d) => d.id === "w:w-sec");
+  const json = JSON.stringify(snap);
+  check("v2: activity cut to 80 chars", act?.activity === `Reading ${"x".repeat(72)}` && (act?.activity?.length ?? 0) === 80, JSON.stringify(act?.activity));
+  check("v2: activity never shown for a non-running desk (stale label)", idle?.activity == null, JSON.stringify(idle?.activity));
+  check("v2: activity redacts secrets", !json.includes(GH_PAT), json);
+  check("v2: activity shows first4…last4", sec?.activity?.includes(`ghp_…${GH_PAT.slice(-4)}`) === true, JSON.stringify(sec?.activity));
+  const noAct = snap.desks.filter((d) => d.kind === "worker").find((d) => d.activity == null && d.status === "running");
+  check("v2: running desk without a label has no activity field", noAct?.id === undefined || (noAct?.activity ?? "x") === "x", JSON.stringify(snap.desks.map((d) => [d.id, d.activity])));
+}
+
+// ── 15. v2: wall.errorDetail (office-interactions spec, task A1 / D9) ───────
+{
+  const convKey = "-1001234567890";
+  const longErr = "x".repeat(400) + "TypeError: cannot read properties of undefined";
+  const convs: StateMap = {
+    [convKey]: { manager: true },
+    [`${convKey}:1`]: { worker: mkWorker("w-ok", "done", NOW - 5_000) },
+    [`${convKey}:2`]: { worker: mkWorker("w-old", "failed", NOW - 9_000, { lastResult: "old failure" }) },
+    [`${convKey}:3`]: { worker: mkWorker("w-new", "failed", NOW - 1_000, { lastResult: longErr }) },
+  };
+  const snap = buildSnapshot({ convs, running: {} }, convKey, NOW);
+  const ed = snap.wall.errorDetail;
+  check("v2: errorDetail present when a worker failed", ed != null, JSON.stringify(snap.wall));
+  check("v2: errorDetail picks the most recent failed worker", ed?.name === "w-new" && snap.wall.lastError === "w-new", JSON.stringify(ed));
+  check("v2: errorDetail.at is the worker's updatedAt", ed?.at === NOW - 1_000, String(ed?.at));
+  const expectedTail = longErr.slice(-300);
+  check("v2: errorDetail.text is the redacted tail, ≤ 300 chars", ed?.text === expectedTail && (ed?.text?.length ?? 999) <= 300, String(ed?.text?.length));
+  check("v2: errorDetail redacts secrets", !JSON.stringify(snap).includes(OAI_KEY) && ed?.text?.includes("TypeError") === true, JSON.stringify(ed?.text?.slice(-40)));
+
+  // A failed worker WITHOUT a lastResult: name + time still surfaced, text null.
+  const convs2: StateMap = {
+    [convKey]: { manager: true },
+    [`${convKey}:9`]: { worker: mkWorker("w-bare", "failed", NOW - 42) },
+  };
+  const snap2 = buildSnapshot({ convs: convs2, running: {} }, convKey, NOW);
+  check("v2: failed worker without lastResult → text null, name + at set", snap2.wall.errorDetail?.text === null && snap2.wall.errorDetail?.name === "w-bare" && snap2.wall.errorDetail?.at === NOW - 42, JSON.stringify(snap2.wall.errorDetail));
+
+  // No failed worker → no errorDetail at all.
+  const snap3 = buildSnapshot({ convs: { [convKey]: { manager: true } }, running: {} }, convKey, NOW);
+  check("v2: no errorDetail without a failed worker", snap3.wall.errorDetail == null, JSON.stringify(snap3.wall));
 }
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} CHECK(S) FAILED`);

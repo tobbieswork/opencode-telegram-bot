@@ -139,7 +139,7 @@ async function main(): Promise<void> {
       const body = await r.text();
       const snap = JSON.parse(body);
       check("1: valid initData + own conv → 200", r.status === 200, `status ${r.status}: ${body.slice(0, 200)}`);
-      check("1: version is 1", snap.version === 1);
+      check("1: version is 2 (v2 shape, writes off by default)", snap.version === 2 && snap.canWrite === false, JSON.stringify({ v: snap.version, cw: snap.canWrite }));
       check("1: desks is an array", Array.isArray(snap.desks));
       check("1: wall is an object with the R6.1 fields",
         snap.wall && typeof snap.wall === "object" && "agentsOn" in snap.wall && "agentsRunning" in snap.wall &&

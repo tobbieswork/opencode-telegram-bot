@@ -5,8 +5,16 @@
  * PURE function: no I/O, no clock, no network. It turns the bot's in-memory
  * state into the JSON the Mini App renders (spec 5.2):
  *
- *   { version: 1, now, bot: { busy }, wall: { agentsOn, agentsRunning,
- *     missionSince, lastError }, desks: [...], more: number }
+ *   { version: 2, now, bot: { busy }, wall: { agentsOn, agentsRunning,
+ *     missionSince, lastError, errorDetail? }, desks: [...], more: number,
+ *     canWrite }
+ *
+ * v2 (docs/sdd/office-interactions.md, task A1): desks may carry `activity`
+ * (a running session's current activity label) and the wall may carry
+ * `errorDetail` (the failed worker's name, time and lastResult tail);
+ * `canWrite` tells the app whether write endpoints are enabled. The app
+ * treats every missing field as "not available", so old apps keep working
+ * against a new server and vice versa.
  *
  * The server (task O3) wires it to `GET /api/office?conv=<convKey>`; the app
  * polls it every 3 s (R8.2).
@@ -32,14 +40,18 @@ import type { ChatState, StateMap, WorkerInfo, WorkerStatus } from "../state.js"
 import { chatOf, isBackgroundConv, parseConv, type ConvKey } from "../conv.js";
 import { redactSecrets } from "../redact.js";
 
-/** The snapshot format version (spec 5.2: `version: 1`). */
-export const SNAPSHOT_VERSION = 1;
+/** The snapshot format version (office-interactions spec 5.2: `version: 2`). */
+export const SNAPSHOT_VERSION = 2;
 /** R3.4: the room shows at most 8 desks; the rest becomes the "+N more" tile. */
 export const DESK_CAP = 8;
 /** R8.4: the server never serialises more than 20 sessions. DESK_CAP ≤ this. */
 export const SESSION_CAP = 20;
 /** R4.1: task / lastResult are cut to 200 chars for the detail panel. */
 export const DETAIL_CHARS = 200;
+/** v2 A1/D8: activity labels are cut to 80 chars (the bubble shows the first 18). */
+export const ACTIVITY_CHARS = 80;
+/** v2 A5/D9: error details show the TAIL of the redacted lastResult, ≤ 300 chars. */
+export const ERROR_DETAIL_CHARS = 300;
 
 /** The six desk statuses (spec R3.3). `WorkerStatus` maps 1:1 onto these. */
 export type DeskStatus = "idle" | "running" | "waiting" | "done" | "failed" | "stopped";
@@ -59,6 +71,10 @@ export interface Desk {
   lastResult?: string | null;
   /** Only when it can be built from state (see topicUrlFor) — omitted otherwise. */
   topicUrl?: string;
+  /** v2 A1: the current activity label (redacted, ≤ 80 chars). Present ONLY
+   *  on desks that are `running` and have a label in `OfficeState.activity`;
+   *  absent otherwise (cleared when the turn ends). */
+  activity?: string;
 }
 
 export interface OfficeSnapshot {
@@ -78,10 +94,17 @@ export interface OfficeSnapshot {
     missionSince: number | null;
     /** R6.1 "Last error": most recent failed worker's name (redacted), or null. */
     lastError: string | null;
+    /** v2 A5: the worker behind `lastError` plus the tail of its redacted
+     *  lastResult (≤ 300 chars, null when the worker has none). Present only
+     *  when a failed worker exists. */
+    errorDetail?: { name: string; at: number | null; text: string | null };
   };
   desks: Desk[];
   /** Number of desks beyond the R3.4 cap (the "+N more" tile count). */
   more: number;
+  /** v2 D-6: whether the server has the write endpoints enabled
+   *  (OPENCODE_TG_OFFICE_WRITE). The app hides all write UI when false. */
+  canWrite: boolean;
 }
 
 /**
@@ -94,15 +117,26 @@ export interface OfficeSnapshot {
 export interface OfficeState {
   convs: Readonly<StateMap>;
   running: Readonly<Record<ConvKey, number>>;
+  /** v2 A1: per-conv activity labels from the bot's `showActivity` (set on
+   *  tool events, cleared on turn end — task A2). Displayed only while the
+   *  desk is running. */
+  activity?: Readonly<Record<ConvKey, string>>;
+}
+
+/** Server-side options for buildSnapshot (kept out of OfficeState: the
+ *  server decides them, the bot's state does not). */
+export interface BuildOpts {
+  /** v2 D-6: the write switch (OPENCODE_TG_OFFICE_WRITE). Default false. */
+  canWrite?: boolean;
 }
 
 /**
  * Build the office snapshot for the conversation `convKey` (the Manager's
  * conversation). Unknown conversation → a valid empty snapshot, never a throw.
  */
-export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number): OfficeSnapshot {
+export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number, opts: BuildOpts = {}): OfficeSnapshot {
   const mgr = state.convs[convKey];
-  if (!mgr) return emptySnapshot(now);
+  if (!mgr) return emptySnapshot(now, opts);
 
   const chat = chatOf(convKey);
 
@@ -110,34 +144,45 @@ export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number)
   // otherwise idle). updatedAt: the running turn's start, else the last
   // relayed assistant reply, else null (ChatState has no turn timestamp).
   const mgrTurnStart = state.running[convKey];
-  const desks: Desk[] = [
-    {
-      id: "manager",
-      kind: "manager",
-      name: "Manager",
-      status: mgrTurnStart != null ? "running" : "idle",
-      updatedAt: mgrTurnStart ?? mgr.lastRelayedTime ?? null,
-    },
-  ];
+  const mgrDesk: Desk = {
+    id: "manager",
+    kind: "manager",
+    name: "Manager",
+    status: mgrTurnStart != null ? "running" : "idle",
+    updatedAt: mgrTurnStart ?? mgr.lastRelayedTime ?? null,
+  };
+  const mgrActivity = mgrTurnStart != null ? detail(state.activity?.[convKey], ACTIVITY_CHARS) : null;
+  if (mgrActivity) mgrDesk.activity = mgrActivity;
+  const desks: Desk[] = [mgrDesk];
 
   // One desk per worker of the conversation: every sibling conversation of
   // the same chat whose state is a worker topic (ChatState.worker present),
   // including background (topic-less) workers.
+  // v2 A5: track the most recent failed worker with its RAW lastResult —
+  // errorDetail needs up to 300 chars of tail, more than the desk's 200-char
+  // head, so the desk's cut copy cannot be reused.
+  let failedBest: { name: string; at: number | null; result: string | undefined } | null = null;
   for (const [k, s] of Object.entries(state.convs)) {
     if (k === convKey || !s.worker) continue;
     if (chatOf(k) !== chat) continue;
     const w = s.worker;
+    const status = mapStatus(w.status);
+    if (status === "failed" && (!failedBest || (w.updatedAt ?? 0) > (failedBest.at ?? 0))) {
+      failedBest = { name: w.name, at: w.updatedAt ?? null, result: w.lastResult };
+    }
     const desk: Desk = {
       id: `w:${w.name}`,
       kind: "worker",
       name: w.name, // full name — truncation is the client's job (R3.7)
-      status: mapStatus(w.status),
+      status,
       updatedAt: w.updatedAt,
       task: detail(w.task),
       lastResult: detail(w.lastResult),
     };
     const url = topicUrlFor(k, w);
     if (url) desk.topicUrl = url;
+    const activity = status === "running" ? detail(state.activity?.[k], ACTIVITY_CHARS) : null;
+    if (activity) desk.activity = activity;
     desks.push(desk);
   }
 
@@ -164,14 +209,18 @@ export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number)
       agentsRunning,
       missionSince: mgrTurnStart ?? null,
       lastError: lastFailed ? redactSecrets(lastFailed.name) : null,
+      ...(failedBest
+        ? { errorDetail: { name: redactSecrets(failedBest.name), at: failedBest.at, text: detailTail(failedBest.result, ERROR_DETAIL_CHARS) } }
+        : {}),
     },
     desks: shown,
     more: desks.length - shown.length,
+    canWrite: opts.canWrite ?? false,
   };
 }
 
 /** A valid snapshot for a conversation that does not exist in state. */
-function emptySnapshot(now: number): OfficeSnapshot {
+function emptySnapshot(now: number, opts: BuildOpts = {}): OfficeSnapshot {
   return {
     version: SNAPSHOT_VERSION,
     now,
@@ -179,6 +228,7 @@ function emptySnapshot(now: number): OfficeSnapshot {
     wall: { agentsOn: 0, agentsRunning: 0, missionSince: null, lastError: null },
     desks: [],
     more: 0,
+    canWrite: opts.canWrite ?? false,
   };
 }
 
@@ -220,10 +270,17 @@ function rank(s: DeskStatus): number {
  * secret straddling the cut point survive as a fragment that no longer
  * matches a redaction pattern.
  */
-function detail(s: string | undefined): string | null {
+function detail(s: string | undefined, cap: number = DETAIL_CHARS): string | null {
   if (!s) return null;
   const r = redactSecrets(s);
-  return r.length > DETAIL_CHARS ? r.slice(0, DETAIL_CHARS) : r;
+  return r.length > cap ? r.slice(0, cap) : r;
+}
+
+/** Like detail() but keeps the TAIL (errors end, they don't start). */
+function detailTail(s: string | undefined, cap: number = DETAIL_CHARS): string | null {
+  if (!s) return null;
+  const r = redactSecrets(s);
+  return r.length > cap ? r.slice(-cap) : r;
 }
 
 /**
