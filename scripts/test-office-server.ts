@@ -23,6 +23,7 @@ import { configureAudit } from "../src/audit.js";
 import { startOfficeServer } from "../src/office/server.js";
 import type { OfficeState } from "../src/office/snapshot.js";
 import type { StateMap, WorkerInfo, WorkerStatus } from "../src/state.js";
+import type { OfficeAnswerChoice, OfficePromptState, OfficeWriteBridge } from "../src/office/server.js";
 
 const NOW = Date.now();
 const ALICE = 111222333; // the only allowed user
@@ -71,6 +72,28 @@ function rawGet(port: number, path: string): Promise<{ status: number; body: str
     req.end();
   });
 }
+
+// ── B2 write bridge: the FAKE bot the in-process server talks to ────────────
+// The REAL bridge lands in task B3 (bot.officeAnswer); the tests drive this
+// fake — a mutable pending prompt plus a call log — through the exact
+// OfficeWriteBridge shape src/office/server.ts exports.
+let fakePending: OfficePromptState | null = null;
+let fakeAnswers: Array<{ conv: string; promptId: string; index: number; choice: OfficeAnswerChoice }> = [];
+let fakeResult = "answered";
+const fakeBridge: OfficeWriteBridge = {
+  promptState: () => fakePending,
+  answer: async (conv, promptId, index, choice) => {
+    fakeAnswers.push({ conv, promptId, index, choice });
+    return { result: fakeResult };
+  },
+};
+/** The read-only server carries a stub: no pending prompt, no answers. */
+const stubBridge: OfficeWriteBridge = {
+  promptState: () => null,
+  answer: async () => {
+    throw new Error("stub write bridge (the real one lands in task B3)");
+  },
+};
 
 async function main(): Promise<void> {
   const auditDir = mkdtempSync(join(tmpdir(), "office-server-test-"));
@@ -124,12 +147,54 @@ async function main(): Promise<void> {
     botId: 123456789,
     allowedUserIds: [ALICE],
     getOfficeState: () => state,
+    writeBridge: stubBridge,
   });
   const base = `http://127.0.0.1:${server.port}`;
   const api = (params: Record<string, string | undefined>) => {
     const u = new URL(`${base}/api/office`);
     for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.set(k, v);
     return u.toString();
+  };
+  // The write-enabled twin (D-6 switch ON + the fake bot bridge). The MAIN
+  // server above keeps the switch OFF — it pins the read path and the
+  // 403 writes_disabled case.
+  const writeServer = await startOfficeServer({
+    port: 0,
+    botToken: BOT_TOKEN,
+    botId: 123456789,
+    allowedUserIds: [ALICE],
+    getOfficeState: () => state,
+    writeEnabled: true,
+    writeBridge: fakeBridge,
+  });
+  const apiWrite = (params: Record<string, string | undefined>) => {
+    const u = new URL(`http://127.0.0.1:${writeServer.port}/api/office`);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.set(k, v);
+    return u.toString();
+  };
+
+  /** POST a JSON body to /api/office/answer (D-2: initData in the header). */
+  const postAnswer = async (
+    port: number,
+    body: string | Record<string, unknown>,
+    opts: { initData?: string; contentType?: string } = {},
+  ): Promise<{ status: number; text: string; json: any }> => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/office/answer`, {
+      method: "POST",
+      headers: {
+        "content-type": opts.contentType ?? "application/json",
+        "x-telegram-init-data": opts.initData ?? validInitData(ALICE),
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const text = await r.text();
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { status: r.status, text, json };
   };
 
   try {
@@ -381,8 +446,200 @@ async function main(): Promise<void> {
       delete state.activity;
     }
 
+
+    // ── 12. POST /api/office/answer: body gate, then the shared auth chain ──
+    {
+      const good = (over: Record<string, unknown> = {}) => ({
+        conv: "1234567",
+        promptId: "frm_1",
+        index: 0,
+        option: 1,
+        requestId: "rid-12",
+        ...over,
+      });
+
+      const r1 = await postAnswer(writeServer.port, JSON.stringify({ conv: "1234567", promptId: "frm_1", requestId: "rid-big", text: "x".repeat(9_000) }));
+      check("12.1: body over the 8 KB cap → 413", r1.status === 413, `status ${r1.status}: ${r1.text.slice(0, 120)}`);
+      check("12.1: 413 carries a machine code", r1.json?.code === "body_too_large", r1.text);
+
+      const r2 = await postAnswer(writeServer.port, "this is not json");
+      check("12.2: non-JSON body → 400", r2.status === 400, `status ${r2.status}`);
+      check("12.2: 400 carries the bad_request code", r2.json?.code === "bad_request", r2.text);
+
+      const r3 = await postAnswer(writeServer.port, good(), { contentType: "text/plain" });
+      check("12.3: non-JSON content-type (D-3) → 400", r3.status === 400, `status ${r3.status}`);
+
+      const r4 = await postAnswer(writeServer.port, { conv: "1234567", promptId: "frm_1", option: 1 });
+      check("12.4: missing requestId → 400", r4.status === 400, `status ${r4.status}`);
+      const r4b = await postAnswer(writeServer.port, { conv: "1234567", promptId: "frm_1", requestId: "rid-12" });
+      check("12.4: none of option/text/decision → 400", r4b.status === 400, `status ${r4b.status}`);
+      const r4c = await postAnswer(writeServer.port, { conv: "1234567", promptId: "perm_1", decision: "always", requestId: "rid-12" });
+      check("12.4: decision \"always\" is never accepted (D3) → 400", r4c.status === 400, `status ${r4c.status}`);
+
+      const tampered = validInitData(ALICE).replace(`auth_date=${Math.floor(NOW / 1000)}`, `auth_date=${Math.floor(NOW / 1000) + 1}`);
+      const r5 = await postAnswer(writeServer.port, good(), { initData: tampered });
+      check("12.5: tampered initData → 401", r5.status === 401, `status ${r5.status}`);
+
+      const r6 = await postAnswer(writeServer.port, good(), { initData: validInitData(ALICE, 7_200) });
+      check("12.6: expired auth_date → 401 expired", r6.status === 401 && r6.json?.error === "expired", `status ${r6.status}: ${r6.text}`);
+
+      const r7 = await postAnswer(writeServer.port, good(), { initData: validInitData(BOB) });
+      check("12.7: signed user NOT in the allow-list → 401 (exactly as reads)", r7.status === 401 && r7.json?.error === "user_not_allowed", `status ${r7.status}: ${r7.text}`);
+
+      const r8 = await postAnswer(writeServer.port, good({ conv: "7654321" }));
+      check("12.8: conv owned by another user → 403 forbidden (as reads)", r8.status === 403 && r8.json?.error === "forbidden", `status ${r8.status}: ${r8.text}`);
+
+      const r9 = await postAnswer(writeServer.port, good({ conv: "does-not-exist" }));
+      check("12.9: unknown conv (auth ok) → 404", r9.status === 404, `status ${r9.status}`);
+    }
+
+    // ── 13. write switch (D-6): off → 403 writes_disabled; on → proceeds ───
+    {
+      const body = { conv: "1234567", promptId: "frm_1", index: 0, option: 1, requestId: "rid-13" };
+      const r = await postAnswer(server.port, body);
+      check("13.1: switch OFF → 403 writes_disabled", r.status === 403 && r.json?.code === "writes_disabled", `status ${r.status}: ${r.text}`);
+
+      const r2 = await postAnswer(writeServer.port, body);
+      check("13.2: switch ON → proceeds past the switch (reaches 409 stale)", r2.status === 409 && r2.json?.code === "stale", `status ${r2.status}: ${r2.text}`);
+
+      const g = await fetch(apiWrite({ conv: "1234567", initData: validInitData(ALICE) }));
+      const snap = JSON.parse(await g.text());
+      check("13.3: snapshot canWrite mirrors the switch (ON → true)", snap.canWrite === true, JSON.stringify(snap.canWrite));
+      const g2 = await fetch(api({ conv: "1234567", initData: validInitData(ALICE) }));
+      check("13.4: …and false on the switch-off server", JSON.parse(await g2.text()).canWrite === false);
+    }
+
+    // ── 14. request-id cache (B6): one apply per id per 10-minute window ───
+    {
+      fakePending = { promptId: "frm_1", kind: "form", index: 0 };
+      fakeResult = "answered";
+      fakeAnswers = [];
+      const body = (rid: string, over: Record<string, unknown> = {}) =>
+        ({ conv: "1234567", promptId: "frm_1", index: 0, option: 1, requestId: rid, ...over });
+
+      const r1 = await postAnswer(writeServer.port, body("rid-100"));
+      check("14.1: first request applies (200 { ok, result }, bridge called once)",
+        r1.status === 200 && r1.json?.ok === true && r1.json?.result === "answered" && fakeAnswers.length === 1,
+        `status ${r1.status}: ${r1.text} calls=${fakeAnswers.length}`);
+      check("14.1: bridge got the resolved conv, prompt id, index and choice",
+        fakeAnswers[0]?.conv === "1234567" && fakeAnswers[0]?.promptId === "frm_1" &&
+        fakeAnswers[0]?.index === 0 && fakeAnswers[0]?.choice?.option === 1,
+        JSON.stringify(fakeAnswers[0]));
+
+      const r2 = await postAnswer(writeServer.port, body("rid-100"));
+      check("14.2: same requestId again → the FIRST result, NOT applied again",
+        r2.status === 200 && r2.json?.ok === true && r2.json?.result === "answered" && fakeAnswers.length === 1,
+        `status ${r2.status}: ${r2.text} calls=${fakeAnswers.length}`);
+
+      const r3 = await postAnswer(writeServer.port, body("rid-100", { option: 2 }));
+      check("14.3: same requestId with a DIFFERENT body → still the first result",
+        r3.status === 200 && r3.json?.result === "answered" && fakeAnswers.length === 1,
+        `status ${r3.status}: ${r3.text} calls=${fakeAnswers.length}`);
+
+      const r4 = await postAnswer(writeServer.port, body("rid-200"));
+      check("14.4: a NEW requestId applies normally", r4.status === 200 && fakeAnswers.length === 2, `calls=${fakeAnswers.length}`);
+
+      // 14.5 max 500 entries: fill the cache (rid-300…rid-799) — the oldest
+      // entries (rid-100, rid-200) must be evicted.
+      let fillFailed = false;
+      for (let i = 300; i <= 799 && !fillFailed; i++) {
+        const r = await postAnswer(writeServer.port, body(`rid-${i}`));
+        if (r.status !== 200) {
+          check(`14.5: fill request rid-${i} → 200`, false, `status ${r.status}: ${r.text}`);
+          fillFailed = true;
+        }
+      }
+      const before = fakeAnswers.length;
+      const rOld = await postAnswer(writeServer.port, body("rid-100"));
+      check("14.5: evicted (oldest) requestId applies again once full",
+        rOld.status === 200 && fakeAnswers.length === before + 1,
+        `status ${rOld.status} calls before=${before} after=${fakeAnswers.length}`);
+      const rNew = await postAnswer(writeServer.port, body("rid-799"));
+      check("14.5: a recent requestId is still cached (no re-apply)",
+        rNew.status === 200 && rNew.json?.result === "answered" && fakeAnswers.length === before + 1,
+        `status ${rNew.status} calls=${fakeAnswers.length}`);
+    }
+
+    // ── 15. stale check (B4): the prompt must be pending AND index current ──
+    {
+      let n = 0;
+      const fresh = (over: Record<string, unknown> = {}) =>
+        ({ conv: "1234567", promptId: "frm_1", index: 0, option: 1, requestId: `rid-15-${++n}`, ...over });
+      const before = fakeAnswers.length;
+
+      fakePending = null;
+      const r1 = await postAnswer(writeServer.port, fresh());
+      check("15.1: nothing pending → 409 { code: stale }, nothing applied",
+        r1.status === 409 && r1.json?.code === "stale" && fakeAnswers.length === before,
+        `status ${r1.status}: ${r1.text}`);
+
+      fakePending = { promptId: "frm_1", kind: "form", index: 0 };
+      const r2 = await postAnswer(writeServer.port, fresh({ promptId: "frm_2" }));
+      check("15.2: prompt id is not the pending one → 409 stale", r2.status === 409 && r2.json?.code === "stale", `status ${r2.status}`);
+
+      const r3 = await postAnswer(writeServer.port, fresh({ index: 1 }));
+      check("15.3: index ≠ the form's current field index → 409 stale", r3.status === 409 && r3.json?.code === "stale", `status ${r3.status}`);
+
+      const r4 = await postAnswer(writeServer.port, fresh({ index: undefined }));
+      check("15.4: a form answer without an index cannot match → 409 stale", r4.status === 409 && r4.json?.code === "stale", `status ${r4.status}`);
+
+      fakePending = { promptId: "perm_9", kind: "permission" };
+      const r5 = await postAnswer(writeServer.port, fresh({ promptId: "perm_9", index: undefined, option: undefined, decision: "once" }));
+      check("15.5: a permission decision applies (200) — no field index required",
+        r5.status === 200 && r5.json?.ok === true, `status ${r5.status}: ${r5.text}`);
+      const last = fakeAnswers[fakeAnswers.length - 1];
+      check("15.5: bridge got the permission decision", last?.promptId === "perm_9" && last?.choice?.decision === "once", JSON.stringify(last));
+
+      // 15.6 a rejected (stale) request must NOT cache its requestId: once the
+      // prompt is back, the same id applies for real.
+      fakePending = null;
+      const staleRid = "rid-15-stale";
+      const r6 = await postAnswer(writeServer.port, { conv: "1234567", promptId: "frm_1", index: 0, option: 1, requestId: staleRid });
+      check("15.6: rejected (stale) request …", r6.status === 409 && r6.json?.code === "stale", `status ${r6.status}`);
+      fakePending = { promptId: "frm_1", kind: "form", index: 0 };
+      const r7 = await postAnswer(writeServer.port, { conv: "1234567", promptId: "frm_1", index: 0, option: 1, requestId: staleRid });
+      check("15.6: …does not poison the requestId — the retry applies", r7.status === 200 && r7.json?.ok === true, `status ${r7.status}: ${r7.text}`);
+    }
+
+    // ── 16. happy path + audit (B5/B7) ─────────────────────────────────────
+    {
+      const auditBefore = auditLines().length;
+      fakePending = { promptId: "frm_7", kind: "form", index: 0 };
+      fakeResult = "next_field";
+      const callsBefore = fakeAnswers.length;
+
+      const r1 = await postAnswer(writeServer.port, { conv: "1234567", promptId: "frm_7", index: 0, option: 0, requestId: "rid-16-1" });
+      check("16.1: form option → 200 { ok: true, result } with the bridge's result",
+        r1.status === 200 && r1.json?.ok === true && r1.json?.result === "next_field",
+        `status ${r1.status}: ${r1.text}`);
+      check("16.1: applied through the bridge exactly once", fakeAnswers.length === callsBefore + 1);
+
+      const la = auditLines().slice(auditBefore).find((l) => l.action === "office_answer");
+      check("16.2: an office_answer audit line was written", !!la, JSON.stringify(auditLines().slice(auditBefore)));
+      check("16.2: audit carries user id, conv, prompt id, kind and option",
+        la?.userId === ALICE && la?.chatId === "1234567" &&
+        la?.meta?.promptId === "frm_7" && la?.meta?.kind === "form" && la?.meta?.option === 0,
+        JSON.stringify(la));
+
+      fakeResult = "answered";
+      const canary = "SECRET-FREE-TEXT-CANARY-12345";
+      const r2 = await postAnswer(writeServer.port, { conv: "1234567", promptId: "frm_7", index: 0, text: canary, requestId: "rid-16-2" });
+      check("16.3: a custom (free-text) answer → 200 { ok: true }", r2.status === 200 && r2.json?.ok === true, `status ${r2.status}: ${r2.text}`);
+      check("16.3: the free-text answer is NEVER in the audit log (B7)", !readFileSync(auditFile, "utf8").includes(canary));
+      const lt = auditLines().slice(auditBefore).filter((l) => l.action === "office_answer").at(-1);
+      check("16.3: …and its audit line has no text field at all", !!lt && !("text" in lt) && !lt?.meta?.text, JSON.stringify(lt));
+
+      fakePending = { promptId: "perm_8", kind: "permission" };
+      const r3 = await postAnswer(writeServer.port, { conv: "1234567", promptId: "perm_8", decision: "reject", requestId: "rid-16-3" });
+      check("16.4: a permission reject → 200 { ok: true }", r3.status === 200 && r3.json?.ok === true, `status ${r3.status}: ${r3.text}`);
+      const lp = auditLines().slice(auditBefore).filter((l) => l.action === "office_answer").at(-1);
+      check("16.4: audit carries the decision (kind permission, no option)",
+        lp?.meta?.decision === "reject" && lp?.meta?.kind === "permission" && !("option" in (lp?.meta ?? {})),
+        JSON.stringify(lp));
+    }
   } finally {
     server.close();
+    writeServer.close();
     rmSync(auditDir, { recursive: true, force: true });
   }
 

@@ -250,6 +250,7 @@ mỗi ~3 giây khi app mở.
 | `OPENCODE_TG_OFFICE` | tắt | Bật/tắt chức năng (`1` để bật) |
 | `OPENCODE_TG_OFFICE_PORT` | `0` | Port HTTP của office server (bind `127.0.0.1`); `0` = không chạy server |
 | `OPENCODE_TG_OFFICE_URL` | trống | URL công khai (HTTPS, qua Tailscale Serve) — phải khớp URL Mini App đăng trong BotFather |
+| `OPENCODE_TG_OFFICE_WRITE` | tắt | `1` = bật tính năng trả lời câu hỏi chờ ngay trong phòng (mặc định tắt: các nút trả lời bị ẩn) |
 
 Sau khi sửa `.env`: `systemctl --user restart opencode-bot`.
 

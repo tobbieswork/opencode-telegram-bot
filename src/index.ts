@@ -9,7 +9,7 @@ import { Bot } from "./bot.js";
 import { log, warn, error } from "./logger.js";
 import { registeredPrefixes } from "./callbacks.js";
 import { configureAudit } from "./audit.js";
-import { startOfficeServer, type OfficeServer } from "./office/server.js";
+import { startOfficeServer, type OfficeServer, type OfficeWriteBridge } from "./office/server.js";
 import type { ConvKey } from "./conv.js";
 import net from "node:net";
 
@@ -102,12 +102,23 @@ async function main(): Promise<void> {
   // data comes from the injected getOfficeState (in-memory only, R8.1).
   let office: OfficeServer | undefined;
   if (cfg.office && cfg.officePort > 0) {
+    // B2: the write bridge is wired as a STUB — it reports no pending prompt
+    // (so POST /api/office/answer answers 409 stale) and never answers; task
+    // B3 replaces it with the real bot.officeAnswer path.
+    const officeWriteBridge: OfficeWriteBridge = {
+      promptState: () => null,
+      answer: async () => {
+        throw new Error("office answer bridge not implemented yet (task B3)");
+      },
+    };
     office = await startOfficeServer({
       port: cfg.officePort,
       botToken: cfg.telegramToken,
       botId: me.id,
       allowedUserIds: cfg.allowedUserIds,
       getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot), activity: bot.officeActivityMap() }),
+      writeEnabled: cfg.officeWrite,
+      writeBridge: officeWriteBridge,
     });
   } else {
     log(`office: disabled (OPENCODE_TG_OFFICE=${cfg.office ? 1 : 0}, OPENCODE_TG_OFFICE_PORT=${cfg.officePort})`);

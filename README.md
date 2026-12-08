@@ -332,6 +332,7 @@ All settings are environment variables (see `.env.example`).
 | `OPENCODE_TG_OFFICE` | | off | `1` = enable the office view (pixel-art control room Mini App). The server only starts when this is on AND a port is set |
 | `OPENCODE_TG_OFFICE_PORT` | | `0` (inactive) | Port of the read-only office HTTP server (binds `127.0.0.1`; reach it via Tailscale Serve). `0` = no server even when `OPENCODE_TG_OFFICE=1` |
 | `OPENCODE_TG_OFFICE_URL` | | — | Public HTTPS base URL of the office server (no trailing slash) — used by the `/office` command's button; the server itself does not need it |
+| `OPENCODE_TG_OFFICE_WRITE` | | off | `1` = enable the office write endpoints (answer a waiting question from the room). When off they answer 403 `writes_disabled` and the app hides the write UI |
 | `OPENCODE_TG_WORKING` | | on | `0` = hide the "working…" line shown in the main chat while the Manager works |
 | `OPENCODE_TG_AUTO_CLOSE` | | on | `0` = keep a worker's topic open when the worker finishes |
 | `OPENCODE_TG_AUTO_PURGE_DAYS` | | `14` | At startup, fully retire (delete topic + worktree + session + state) finished workers untouched for more than N days — the /prune policy applied automatically. `0` = disable (finished topics are only closed and cleaned up via /prune) |

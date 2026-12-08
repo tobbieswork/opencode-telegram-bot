@@ -297,6 +297,14 @@ export interface Config {
    * never needs it.
    */
   officeUrl: string;
+  /**
+   * Office view (spec office-interactions.md D-6): the write-endpoints
+   * switch (POST /api/office/answer, and /api/office/task later). Default
+   * OFF — only an explicit "1"/"true" enables it. When OFF the write routes
+   * answer 403 `writes_disabled` and the snapshot's `canWrite` is false, so
+   * the app hides all write UI.
+   */
+  officeWrite: boolean;
 }
 
 export function loadConfig(root: string): Config {
@@ -441,6 +449,10 @@ export function loadConfig(root: string): Config {
     office: process.env.OPENCODE_TG_OFFICE === "1" || process.env.OPENCODE_TG_OFFICE === "true",
     officePort: parseIntSetting("OPENCODE_TG_OFFICE_PORT", 0, 0),
     officeUrl: (process.env.OPENCODE_TG_OFFICE_URL ?? "").replace(/\/+$/, ""),
+    // --- Office view (write endpoints, spec office-interactions.md D-6) ---
+    // Default OFF: only an explicit "1"/"true" enables them (like the office
+    // feature itself).
+    officeWrite: process.env.OPENCODE_TG_OFFICE_WRITE === "1" || process.env.OPENCODE_TG_OFFICE_WRITE === "true",
   };
   const agent = process.env.OPENCODE_DEFAULT_AGENT?.trim();
   if (agent) cfg.defaultAgent = agent;
