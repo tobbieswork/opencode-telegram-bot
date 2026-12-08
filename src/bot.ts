@@ -152,6 +152,8 @@ import type { RotationHealthSnapshot } from "./rotation-health.js";
  * normal message path.
  */
 const LONG_CONTENT_THRESHOLD = 1500;
+/** Process-wide monotonic suffix for report temp-file names: unique even within one millisecond, across multiple Bot instances (tests). */
+let reportFileSeq = 0;
 /** Telegram's hard cap on a document caption, chars. */
 const DOCUMENT_CAPTION_MAX = 1024;
 
@@ -579,8 +581,6 @@ export class Bot {
    * default; tests shorten it. (A per-file setTimeout, unref'd.)
    */
   public reportFileCleanupMs = 60_000;
-  /** Monotonic suffix for report temp-file names (uniqueness within one ms). */
-  private reportFileSeq = 0;
   /** Open /model button pickers, one per conv (in-memory; dead buttons after a restart are handled). Owned by the model feature (commands/model.ts). */
   public modelPickers = new Map<ConvKey, { models: ModelInfo[]; page: number }>();
   /** The user's most recent top-level chat, for proactive notices (e.g. DNS heal). */
@@ -1419,8 +1419,8 @@ export class Bot {
     // A per-process sequence makes the name unique even within one millisecond:
     // a failed send schedules its 0ms cleanup, and a same-ms successor must never
     // reuse a name whose stale cleanup could unlink the newer file.
-    this.reportFileSeq += 1;
-    const file = join(tmpdir(), `report-${Date.now()}-${this.reportFileSeq}.md`);
+    reportFileSeq += 1;
+    const file = join(tmpdir(), `report-${Date.now()}-${reportFileSeq}.md`);
     let sent = false;
     try {
       await writeFile(file, redactSecrets(content), "utf8");
