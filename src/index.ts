@@ -110,14 +110,12 @@ async function main(): Promise<void> {
       promptState: (conv) => bot.officePromptState(conv),
       answer: (conv, promptId, index, choice) => bot.officeAnswer(conv, promptId, index, choice),
     };
-    // C1: the task bridge is wired as a THROWING stub — unlike the answer
-    // stub there is no "no pending prompt" pre-check a task could fail on,
-    // so throwing (→ 500 { code: internal_error } via the server handler)
-    // is the honest behavior until task C2 lands the real bot.officeTask.
+    // C2: the task bridge — bot.officeTask posts the silent redacted echo
+    // and hands the FULL text to Orchestrator.promptManager (the same entry
+    // a typed message uses), queueing when the Manager is busy (D5). A bridge
+    // error (queue full / busy-without-queue) is a 500; the app re-polls.
     const officeTaskBridge: OfficeTaskBridge = {
-      task: async () => {
-        throw new Error("office task bridge not implemented yet (task C2)");
-      },
+      task: (conv, text) => bot.officeTask(conv, text),
     };
     office = await startOfficeServer({
       port: cfg.officePort,
