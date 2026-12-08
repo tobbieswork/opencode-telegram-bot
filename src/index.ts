@@ -107,7 +107,7 @@ async function main(): Promise<void> {
       botToken: cfg.telegramToken,
       botId: me.id,
       allowedUserIds: cfg.allowedUserIds,
-      getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot) }),
+      getOfficeState: (conv) => ({ convs: bot.st.all(), running: officeRunning(bot), activity: bot.officeActivityMap() }),
     });
   } else {
     log(`office: disabled (OPENCODE_TG_OFFICE=${cfg.office ? 1 : 0}, OPENCODE_TG_OFFICE_PORT=${cfg.officePort})`);

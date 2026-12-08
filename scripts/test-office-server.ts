@@ -350,6 +350,37 @@ async function main(): Promise<void> {
       const r2 = await fetch(`${base}/nope`);
       check("10: unknown path → 404", r2.status === 404, `status ${r2.status}`);
     }
+
+    // ── 11. v2 A2: per-conv activity labels flow through OfficeState.activity ─
+    {
+      // The bot fills OfficeState.activity from its per-conv map (set in
+      // showActivity); here we feed the same shape the index.ts closure will.
+      state.activity = {
+        "1234567": "Reading src/bot.ts", // running manager
+        "1234567:101": "Running shell: npm test", // running worker
+        "1234567:102": "Asking the user a question", // WAITING worker — must not show
+      };
+      const r = await fetch(api({ conv: "1234567", initData: validInitData(ALICE) }));
+      const snap = JSON.parse(await r.text());
+      const mgr = snap.desks.find((d: any) => d.id === "manager");
+      const running = snap.desks.find((d: any) => d.id === "w:cart-api");
+      const waiting = snap.desks.find((d: any) => d.id === "w:qa-worker");
+      const idle = snap.desks.find((d: any) => d.id === "w:idle-worker");
+      check("11: running manager desk carries the activity label", mgr?.activity === "Reading src/bot.ts", JSON.stringify(mgr));
+      check("11: running worker desk carries its label", running?.activity === "Running shell: npm test", JSON.stringify(running));
+      check("11: waiting desk never carries activity (A1: running only)", !("activity" in (waiting ?? {})), JSON.stringify(waiting));
+      check("11: idle desk without a label has no activity field", !("activity" in (idle ?? {})), JSON.stringify(idle));
+
+      // Turn end: the bot cleared the labels (finishActivity/clearActivity) →
+      // the next poll serves them gone.
+      state.activity = {};
+      const r2 = await fetch(api({ conv: "1234567", initData: validInitData(ALICE) }));
+      const snap2 = JSON.parse(await r2.text());
+      check("11: labels cleared on turn end → no desk carries activity",
+        r2.status === 200 && snap2.desks.every((d: any) => !("activity" in d)), JSON.stringify(snap2.desks.map((d: any) => d.id)));
+      delete state.activity;
+    }
+
   } finally {
     server.close();
     rmSync(auditDir, { recursive: true, force: true });

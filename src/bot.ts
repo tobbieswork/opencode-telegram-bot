@@ -491,6 +491,11 @@ export class Bot {
   public languageRemoved = new Set<string>();
   /** The self-editing "agent is doing…" line per conv: message id + current label. */
   private activity = new Map<ConvKey, { msgId: number; label: string; toolStart: number }>();
+  /** v2 A2 (office-interactions): the current activity label per conv for the
+   * office snapshot — set in showActivity, cleared in finishActivity /
+   * clearActivity. Labels are kept AS GIVEN: redaction + the 80-char cut are
+   * the snapshot layer's job (src/office/snapshot.ts), not the bot's. */
+  private officeActivity = new Map<ConvKey, string>();
   /** The "⏳ Đang xử lý…" line per conv (General top-level only): msgId once sent + the elapsed-time timer. */
   private working = new Map<ConvKey, { msgId?: number; startedAt: number; timer?: ReturnType<typeof setInterval>; base: string; watchKb?: Record<string, unknown> }>();
   /** Tool-call id → tool name per conv (learned from session.tool.input.started). */
@@ -1950,6 +1955,7 @@ export class Bot {
   /** Show (or update) the "agent is doing…" line for a conv. */
   private async showActivity(conv: ConvKey, label: string): Promise<void> {
     if (!this.cfg.activity) return;
+    this.officeActivity.set(conv, label); // v2 A2: the office snapshot shows it too
     const cur = this.activity.get(conv);
     if (cur) {
       this.activity.set(conv, { ...cur, label, toolStart: Date.now() });
@@ -1962,6 +1968,7 @@ export class Bot {
 
   /** Mark the current tool done (✅/❌ + elapsed) on the activity line. */
   private async finishActivity(conv: ConvKey, ok: boolean): Promise<void> {
+    this.officeActivity.delete(conv); // v2 A2: the bubble goes away with the tool
     const cur = this.activity.get(conv);
     if (!cur) return;
     const secs = (Date.now() - cur.toolStart) / 1000;
@@ -1974,7 +1981,15 @@ export class Bot {
     const cur = this.activity.get(conv);
     this.activity.delete(conv);
     this.toolNames.delete(conv);
+    this.officeActivity.delete(conv); // v2 A2: turn end — no stale label for the room
     if (cur) void this.tg.deleteMessage(conv, cur.msgId).catch(() => {});
+  }
+
+  /** v2 A2: the per-conv activity labels for the office snapshot, as a plain
+   * object copy — the server must not see this Map grow later (index.ts calls
+   * this on every poll to build a fresh OfficeState). */
+  public officeActivityMap(): Record<ConvKey, string> {
+    return Object.fromEntries(this.officeActivity);
   }
 
   /** One OpenCode tool event → update the activity line (no-op when disabled). */
