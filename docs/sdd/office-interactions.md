@@ -146,6 +146,48 @@ The relay already handles reminders, multi-field forms, custom answers, card edi
 | C3 | App: whiteboard, task box, confirm, results; real phone check | User sends a real task from the phone and the Manager starts it |
 | Z | Docs (user guide section 13, settings table), amend base spec R2.5, restart the service, `npm run smoke` and check its log sections | Docs merged, smoke log reviewed |
 
+
 ## 7. Findings (filled in by task B0)
 
-_Empty until B0 runs._
+Investigated on `main @ 746c588`, read-only.
+
+### 7.0 Where prompt state lives (three places)
+
+| Place | Holds | Lifecycle |
+|---|---|---|
+| OpenCode daemon (source of truth) | Pending forms (`session.form.list`, `src/opencode.ts:662`) and permission requests (`permission.list`, `src/opencode.ts:623`) with full content; a pending form keeps the session busy — `session.wait` blocks (`src/opencode.ts:655-658`) | Survives a **bot** restart; gone only if the daemon loses the session |
+| Bot memory: `questionForms` / `permissionPrompts` (`src/bot.ts:457-458`) | Form: `QuestionFormState` (`src/bot.ts:310-326`) — fields (`QField`, `src/bot.ts:296-304`), **current field `index`**, collected `answers`, `waitingCustom`, card `messageId`. Permission: `PermissionPrompt` (`src/commands/ctx.ts:27-33`) — ids + card `messageId` **only**; the card body (action/resource/message) is rendered from the daemon payload at relay time (`src/commands/permission.ts:42-46`) | Lost on every bot restart; **rebuilt by `reconcile()`** (`src/bot.ts:1056-1075`) from the daemon on every event-stream connect (at start: `src/bot.ts:707-716`) |
+| `data/state.json` → `ChatState.pendingPrompts` (`src/state.ts:236`) | `PendingPrompt` (`src/state.ts:167-193`): `kind` ("form" / "permission"), last-rendered card `text` + `keyboard`, card `messageId`, reminder schedule (`firstShownAt`, `remindersSent`, `nextReminderAt`), `relayConv`. **No** fields/index/answers, **no** permission content. Worker status incl. `"waiting"` is also persisted (`src/state.ts:41-44`, set by `onWaiting` `src/orchestrator.ts:1539-1541`) | Survives a bot restart; reminder timers re-armed at startup (`src/bot.ts:2186-2192`), schedule kept across re-registration (`src/reminders.ts:31-44`) |
+
+The office snapshot is built purely from the StateManager convs map plus in-memory `running` / `activity` (`src/office/snapshot.ts:133-141`); a desk is `waiting` from the persisted `WorkerStatus` (`src/office/snapshot.ts:176`, `243-261`). `pendingPrompts` is therefore already inside the snapshot's input; the live maps are **not** part of `OfficeState`.
+
+### 7.1 Forms (single-question card and multi-field form are the same mechanism)
+
+Every question card is a form walked one field at a time; a single question is a 1-field form.
+
+- **Creation:** `form.created` event → `onFormCreated` (`src/bot.ts:3871-3915`); entry made with `index: 0, answers: {}` (`src/bot.ts:3902`); card buttons `fq:<formID>:<op>` (`src/bot.ts:251`, registered `src/bot.ts:4136`).
+- **Answer matching:** tap → `handleFormCallback` (`src/bot.ts:3980-4020`) looks up `questionForms.get(formID)`; an option tap stores `answers[field.key]` and calls `advanceOrSubmit` (`src/bot.ts:4022-4064`): the next field re-renders the same card and re-persists the reminder text for the new field (`src/bot.ts:4028-4034`); the last field submits all answers in one `replyForm` (`src/bot.ts:4042`), then the map entry is deleted (`src/bot.ts:4043-4044`). A free-text answer is the next chat message, consumed by `handleFormText` (`src/bot.ts:4068-4082`) while `waitingCustom` is set — that sub-state is in memory only.
+- **After a bot restart, daemon still holding the form:** `reconcile()` re-registers (`src/bot.ts:1063-1064`) and refreshes the original card in place via the persisted `messageId` (`src/bot.ts:3908-3910`). The prompt is **answerable in chat again**; the reminder backoff is not reset. **Lost: field progress** — `index` / `answers` are rebuilt empty (`src/bot.ts:3902`), so a partially answered multi-field form restarts at field 1.
+- **Daemon no longer lists the form** (answered/cancelled elsewhere while the bot was down, or the session is gone): `stalePromptIds` prunes the `pendingPrompts` entry and cancels the reminder (`src/bot.ts:1067-1068`, `src/reminders.ts:54-64`). The chat keeps a **stale card with dead buttons** (tap → "question session has ended" toast, `src/bot.ts:3984-3987`). The desk settles to done/failed only if the daemon still lists the session as idle (`healWorkers`, `src/orchestrator.ts:442-451`); if the daemon's session itself is gone, `sessionState` reports busy (`src/opencode.ts:616-620`), so the desk **stays `waiting` with no prompt anywhere** — the only trace is the stale Telegram card.
+
+### 7.2 Permission prompts
+
+- **Creation:** `permission.asked` event (`src/bot.ts:3806-3808`) → `onPermissionAsked` (`src/commands/permission.ts:20-77`): card with `perm:<requestID>:once|always|reject` (`src/bot.ts:221-222`, registered `src/bot.ts:4130`, buttons `src/commands/permission.ts:48-56`); the map entry is ids + card location only (`src/commands/ctx.ts:27-33`, set at `src/commands/permission.ts:69`); reminder persisted (`src/commands/permission.ts:76`).
+- **Answer:** tap → `handlePermissionCallback` (`src/commands/permission.ts:117-163`) looks up `permissionPrompts.get(requestID)` and sends `replyPermission` to the daemon (`src/opencode.ts:689-700`). The decision is atomic — there is no per-field state to lose.
+- **After a bot restart, daemon still holding the request:** `reconcile()` re-reads `listPermissions` (`src/bot.ts:1065`) and `onPermissionAsked` rebuilds the card from the daemon payload and refreshes it in place (`src/commands/permission.ts:60-61`). **Fully recoverable** — the content lives in the daemon, so nothing is lost and the prompt is answerable in chat again.
+- **Daemon no longer lists the request:** pruned as in 7.1; the stale card's buttons are dead (tap → "request has expired" toast, `src/commands/permission.ts:122-124`); desk settlement as in 7.1.
+
+### 7.3 What the office can identify from state alone
+
+- That a desk is waiting: yes — `desk.status` from the persisted `WorkerStatus` (7.0).
+- **Which kind:** yes — `pendingPrompts[<id>].kind` is persisted (`src/state.ts:168`) and already inside the snapshot's `convs` input. The prompt **id** is the `pendingPrompts` key (form id / permission request id) — the same id the card's callback data carries.
+- **Body text to render:** `pendingPrompts.text` holds the last-rendered card (updated on every field advance, `src/bot.ts:4034`) — displayable without the live map. The full field list, **current `index`** and collected `answers` exist only in `questionForms` (`src/bot.ts:310-326`); permission content only in the daemon (or the stale card).
+- **Whether it can be answered right now:** not from persisted state — that is `questionForms.has(id)` / `permissionPrompts.has(id)`, in memory only (`src/bot.ts:457-458`), and the live maps are not part of `OfficeState` (`src/office/snapshot.ts:133-141`).
+
+### 7.4 Condition for "Answer in chat"
+
+The room must show "Answer in chat" (no answer UI) exactly when the prompt's id is **not present in the bot's live maps** (`questionForms` for a form, `permissionPrompts` for a permission). That happens when:
+
+1. **Startup window:** before `reconcile()` has re-registered from the daemon — from process start until the first event-stream connect (`src/bot.ts:707-716`). Chat card buttons are dead in this window too; reminders are suppressed by the same live-map check (`src/bot.ts:2204-2208`).
+2. **Daemon no longer lists the prompt** (answered/cancelled while the bot was down, or the session was pruned): reconcile prunes even the `pendingPrompts` entry (`src/bot.ts:1067-1068`), so a `waiting` desk may have **no kind at all** — only the stale card in the chat. A failed daemon listing is not treated as "gone" (`src/reminders.ts:56-62`), so a `pendingPrompts` entry can also persist with no live prompt behind it.
+3. **Never, for a bot-only restart while the OpenCode daemon is up:** reconcile rebuilds both maps, so an answer path keyed on the live maps works again — with the form-specific caveat that multi-field progress restarts at field 1 (`src/bot.ts:3902`).
