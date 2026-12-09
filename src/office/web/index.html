@@ -129,12 +129,18 @@
   .q-status.ok { color: #35d463; }
   .q-status.warn { color: #ffb020; }
   /* C3: task box - a FIXED modal overlay (5.5: the in-app keyboard can
-     scroll the canvas; fixed positioning keeps the box steady). */
+     scroll the canvas; fixed positioning keeps the box steady).
+     2026-12-09 field bug (Send tap hit the backdrop, box closed silently,
+     lastWrite "-"): on phones the opening keyboard shrinks the layout
+     viewport, so a CENTERED card jumps under the user's thumb between
+     "type" and "tap Send". Top-anchored: the card no longer moves when
+     the keyboard opens. */
   #taskbox {
     position: fixed; inset: 0; z-index: 40;
-    display: flex; align-items: center; justify-content: center;
+    display: flex; align-items: flex-start; justify-content: center;
     background: rgba(4, 6, 12, 0.6);
     padding: 16px;
+    padding-top: 7vh;
   }
   #taskbox[hidden] { display: none; }
   .tb-card {

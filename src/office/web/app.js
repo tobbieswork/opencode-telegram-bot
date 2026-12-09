@@ -57,6 +57,8 @@ const LABELS = {
     cancel: "Huỷ",
     confirmTask: "Gửi việc này cho Manager?",
     rateLimit: "Thử lại sau",
+    needText: "Nhập nội dung trước",
+    sendFailed: "Không gửi được",
   },
   en: {
     idle: "Idle", running: "Running", waiting: "Waiting",
@@ -85,6 +87,8 @@ const LABELS = {
     cancel: "Cancel",
     confirmTask: "Send this task to the Manager?",
     rateLimit: "Try again in",
+    needText: "Type a task first",
+    sendFailed: "Send failed",
   },
 };
 
@@ -156,6 +160,7 @@ const state = {
   /* C3: task box (give the Manager a task) state */
   taskboxOpen: false,      /* the modal overlay is showing */
   tbInFlight: false,       /* a task POST is in flight */
+  lastClose: null,        /* why the task box last closed (i-panel) */
   tbLocked: false,         /* controls locked (after a 200, before close) */
   tbCloseTimer: null,      /* auto-close timer after a successful send */
   errorPanel: null,     /* A5: { name, at, text } while the LAST ERROR panel is open */
@@ -647,6 +652,7 @@ const diag = (function buildDiag() {
     ["url", () => location.href.slice(0, 90)],
     ["last poll", () => state.lastPoll || "-"],
     ["last write", () => state.lastWrite || "-"],
+    ["last close", () => state.lastClose || "-"],
     ["showConfirm", () => (tg && typeof tg.showConfirm === "function") ? "sdk" : "none"],
   ];
   const cells = rows.map(([label, get]) => {
@@ -1174,7 +1180,8 @@ function openTaskbox() {
   /* focus after the box is visible, so the in-app keyboard can open */
   requestAnimationFrame(() => { try { tbText.focus(); } catch { /* no-op */ } });
 }
-function closeTaskbox() {
+function closeTaskbox(reason) {
+  state.lastClose = reason || "other";
   state.taskboxOpen = false;
   if (state.tbCloseTimer) { clearTimeout(state.tbCloseTimer); state.tbCloseTimer = null; }
   state.tbInFlight = false;
@@ -1182,9 +1189,19 @@ function closeTaskbox() {
   tbEl.hidden = true;
 }
 async function sendTask() {
-  if (state.tbInFlight || state.tbLocked) return;
+  /* first act: leave a trace BEFORE any guard, so a dead tap is
+     diagnosable (2026-12-09: lastWrite "-" could not tell empty-text
+     from a tap that never reached the handler). */
+  state.lastWrite = "task: handler";
+  if (state.tbInFlight) { state.lastWrite = "task: guard-inflight"; return; }
+  if (state.tbLocked) { state.lastWrite = "task: guard-locked"; return; }
   const text = tbText.value;
-  if (!text.trim()) return; /* D6 */
+  if (!text.trim()) {
+    /* D6 - was a silent return; now says why the Send did nothing. */
+    state.lastWrite = "task: guard-empty";
+    showTbStatus(L.needText, "warn");
+    return;
+  }
   if (state.mockMode) {
     /* mock mode: no network - show a short note (B4 pattern) */
     showTbStatus(L.mockNotSent, "warn");
@@ -1223,10 +1240,10 @@ async function sendTask() {
       syncTbButtons();
       if (data.result === "queued") {
         showTbStatus(L.queuedPos + " " + (data.position != null ? data.position : 1), "ok");
-        state.tbCloseTimer = setTimeout(() => { closeTaskbox(); pollNow(); }, 1500);
+        state.tbCloseTimer = setTimeout(() => { closeTaskbox("queued"); pollNow(); }, 1500);
       } else {
         showTbStatus(L.sent, "ok");
-        state.tbCloseTimer = setTimeout(() => { closeTaskbox(); pollNow(); }, 1000);
+        state.tbCloseTimer = setTimeout(() => { closeTaskbox("sent"); pollNow(); }, 1000);
       }
     } else if (res.status === 429) {
       /* C6: rate limited - keep the box open so the draft is not lost */
@@ -1237,29 +1254,31 @@ async function sendTask() {
     } else if (res.status === 403 && data.code === "writes_disabled") {
       /* D-6: writes off - hide the whiteboard + button, close the box */
       state.qForceReadOnly = true;
-      closeTaskbox();
+      closeTaskbox("writes_disabled");
       if (state.panelDeskId) refreshPanel();
     } else {
-      /* 400/401/409/413/500 - close + refresh */
+      /* 400/401/409/413/500 - show the failure, then close + refresh
+         (was a SILENT immediate close - 2026-12-09: a rejected send and
+         "nothing happened" were indistinguishable on the phone). */
       haptic(false);
-      closeTaskbox();
-      pollNow();
+      showTbStatus(L.sendFailed + " (" + res.status + ")", "warn");
+      state.tbCloseTimer = setTimeout(() => { closeTaskbox("status=" + res.status); pollNow(); }, 1500);
     }
   } catch {
     state.lastWrite = "task: network-error";
     state.tbInFlight = false;
     haptic(false);
-    closeTaskbox();
-    pollNow();
+    showTbStatus(L.sendFailed + " (network)", "warn");
+    state.tbCloseTimer = setTimeout(() => { closeTaskbox("network"); pollNow(); }, 1500);
   }
   syncTbButtons();
 }
 /* Wiring: taps INSIDE the card never dismiss the box (B4 pattern); a tap on
  * the backdrop (the overlay itself) closes it. */
 if (tbCard) tbCard.addEventListener("click", (e) => e.stopPropagation());
-if (tbEl) tbEl.addEventListener("click", (e) => { if (e.target === tbEl) closeTaskbox(); });
-if (tbCloseBtn) tbCloseBtn.addEventListener("click", (e) => { e.stopPropagation(); closeTaskbox(); });
-if (tbCancel) tbCancel.addEventListener("click", (e) => { e.stopPropagation(); closeTaskbox(); });
+if (tbEl) tbEl.addEventListener("click", (e) => { if (e.target === tbEl) closeTaskbox("backdrop"); });
+if (tbCloseBtn) tbCloseBtn.addEventListener("click", (e) => { e.stopPropagation(); closeTaskbox("x"); });
+if (tbCancel) tbCancel.addEventListener("click", (e) => { e.stopPropagation(); closeTaskbox("cancel"); });
 if (tbSend) tbSend.addEventListener("click", (e) => { e.stopPropagation(); sendTask(); });
 if (tbText) tbText.addEventListener("input", () => { updateTbCount(); syncTbButtons(); });
 /* Static labels, once (R7: textContent only); app language is fixed at load. */
