@@ -73,6 +73,7 @@ Give the bot a second, visual way to see its work. A Telegram Mini App shows a p
 | `stopped` | stands up, desk empty | off | none |
 
 - R3.4 When there are more than 8 sessions, the room shall show 8 desks (running and waiting first, then most recently updated) and one "+N more" tile that opens a plain list of the rest.
+  - *Idea (unscheduled, 2026-12-08, from user):* when there are more than 8 desks, browse them in the room itself instead of only via the "+N more" list — a slide (swipeable pages) or \u25c0 / \u25b6 buttons paging through the full desk set, 8 desks per page, keeping the running-first order.
 - R3.5 A desk with no session assigned yet shall show an empty chair and a dark monitor.
 - R3.6 The Manager's desk shall look different (larger monitor or a name plate) so it is never confused with a worker.
 - R3.7 Names shall be cut to 12 characters in the room and shown in full in the detail panel.
