@@ -91,13 +91,14 @@ function mkWorker(name: string, status: WorkerStatus, updatedAt: number, extra: 
     convs[`${convKey}:${300 + i}`] = { worker: mkWorker(p.name, p.status, NOW - p.delta) };
   });
   const snap = buildSnapshot({ convs, running: {} }, convKey, NOW);
-  // 11 desks total → 8 shown, more = 3.
+  // 11 desks total → ALL 11 serialized (R3.4 paging: the app pages them
+  // 8 per room page); more still counts the desks beyond one page.
   // rank0 running (recency): r2, r1 · rank1 waiting: q2, q1 ·
-  // rank2 recency: d1, d2, d3, d4 (then d5, d6, manager — cut)
-  const expectedIds = ["w:r2", "w:r1", "w:q2", "w:q1", "w:d1", "w:d2", "w:d3", "w:d4"];
-  check("over-8: exactly 8 desks", snap.desks.length === 8, JSON.stringify(snap.desks.map((d) => d.id)));
-  check("over-8: running first, then waiting, then recency", JSON.stringify(snap.desks.map((d) => d.id)) === JSON.stringify(expectedIds), JSON.stringify(snap.desks.map((d) => d.id)));
-  check("over-8: more = 3", snap.more === 3, `more=${snap.more}`);
+  // rank2 recency: d1, d2, d3, d4, d5, d6, manager
+  const expectedIds = ["w:r2", "w:r1", "w:q2", "w:q1", "w:d1", "w:d2", "w:d3", "w:d4", "w:d5", "w:d6", "manager"];
+  check("over-8: all 11 desks serialized", snap.desks.length === 11, JSON.stringify(snap.desks.map((d) => d.id)));
+  check("over-8: running first, then waiting, then recency (GLOBAL order)", JSON.stringify(snap.desks.map((d) => d.id)) === JSON.stringify(expectedIds), JSON.stringify(snap.desks.map((d) => d.id)));
+  check("over-8: more = 3 (11 - 8)", snap.more === 3, `more=${snap.more}`);
 }
 
 // ── 4. More than 20 sessions: hard cap respected, more = total remainder ──
@@ -108,7 +109,7 @@ function mkWorker(name: string, status: WorkerStatus, updatedAt: number, extra: 
     convs[`${convKey}:${i + 1}`] = { worker: mkWorker(`w${String(i).padStart(2, "0")}`, i < 3 ? "running" : "idle", NOW - 10_000 + i) };
   }
   const snap = buildSnapshot({ convs, running: {} }, convKey, NOW);
-  check("over-20: 26 sessions → 8 desks", snap.desks.length === 8, `got ${snap.desks.length}`);
+  check("over-20: 26 sessions → 20 desks (SESSION_CAP cut)", snap.desks.length === 20, `got ${snap.desks.length}`);
   check("over-20: never more than SESSION_CAP (20) serialized", snap.desks.length <= SESSION_CAP, `got ${snap.desks.length}`);
   check("over-20: running still first", JSON.stringify(snap.desks.slice(0, 3).map((d) => d.id)) === JSON.stringify(["w:w02", "w:w01", "w:w00"]), JSON.stringify(snap.desks.slice(0, 3).map((d) => d.id)));
   check("over-20: more = 18 (26 - 8)", snap.more === 18, `more=${snap.more}`);
@@ -308,7 +309,21 @@ function mkWorker(name: string, status: WorkerStatus, updatedAt: number, extra: 
   check("boundary: 8 desks → more 0", snap8.desks.length === 8 && snap8.more === 0, `${snap8.desks.length}/${snap8.more}`);
   convs[`${convKey}:8`] = { worker: mkWorker("b7", "idle", NOW - 100) };
   const snap9 = buildSnapshot({ convs, running: {} }, convKey, NOW);
-  check("boundary: 9 desks → more 1", snap9.desks.length === 8 && snap9.more === 1, `${snap9.desks.length}/${snap9.more}`);
+  check("boundary: 9 desks → all 9 serialized, more 1", snap9.desks.length === 9 && snap9.more === 1, `${snap9.desks.length}/${snap9.more}`);
+}
+
+
+// ── 13b. SESSION_CAP boundary: 20 desks → all serialized (cap not
+//      binding); 21 desks → 20 serialized (cap binding), more = 21 - 8 ──
+{
+  const convKey = "-1004444444445";
+  const convs: StateMap = { [convKey]: { manager: true } };
+  for (let i = 0; i < 19; i++) convs[`${convKey}:${i + 1}`] = { worker: mkWorker(`c${i}`, "idle", NOW - i) };
+  const snap20 = buildSnapshot({ convs, running: {} }, convKey, NOW);
+  check("cap-boundary: 20 desks → all 20 serialized, more 12", snap20.desks.length === 20 && snap20.more === 12, `${snap20.desks.length}/${snap20.more}`);
+  convs[`${convKey}:20`] = { worker: mkWorker("c19", "idle", NOW - 100) };
+  const snap21 = buildSnapshot({ convs, running: {} }, convKey, NOW);
+  check("cap-boundary: 21 desks → 20 serialized (SESSION_CAP), more 13", snap21.desks.length === 20 && snap21.more === 13, `${snap21.desks.length}/${snap21.more}`);
 }
 
 
