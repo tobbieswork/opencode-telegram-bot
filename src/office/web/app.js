@@ -14,7 +14,7 @@
  * (R8.3). /api/office is the ONLY fetch in this app.
  *
  * Mock mode (desktop screenshot review): ?mock=all | ?mock=manager-only |
- * ?mock=mission |
+ * ?mock=mission | ?mock=pages (13 desks = 2 room pages, R3.4) |
  * ?mock=idle,running,waiting,done,failed,stopped — built-in fixture, no
  * network. ?mock=question and ?mock=question-ro add two waiting desks
  * carrying prompts (a form: 2 options + custom, field 1/2; and a
@@ -134,6 +134,7 @@ const state = {
   lastPoll: "-",
   backoff: POLL_MS,
   slotAssign: new Map(), /* desk id -> slot 0..7, stable across polls (5.2) */
+  page: 0,              /* R3.4: 0-based room page (8 desks per page) */
   doneAt: new Map(),     /* desk id -> ms time of the "done" transition */
   panelDeskId: null,
   /* B4: question-panel state (see the question panel section below) */
@@ -344,7 +345,7 @@ function updateBot(dt, parked) {
  * Fixture for desktop screenshot review (O5 done-when). Enabled ONLY by the
  * ?mock= URL param; the real polling path below never touches this block.
  * -------------------------------------------------------------------------------------------- */
-const MOCK_NAMES = ["cart-api", "auth-svc", "ui-polish", "data-pipe", "search-idx", "notify-hub", "legacy-mig"];
+const MOCK_NAMES = ["cart-api", "auth-svc", "ui-polish", "data-pipe", "search-idx", "notify-hub", "legacy-mig", "metrics-db", "billing-etl", "mail-out", "cache-warmer", "log-ship"];
 const MOCK_TASKS = [
   "Implement the cart API endpoints",
   "Fix OAuth token refresh race",
@@ -353,6 +354,11 @@ const MOCK_TASKS = [
   "Tune the search index shards",
   "Add delivery retry with backoff",
   "Migrate legacy config keys",
+  "Rebuild the metrics warehouse jobs",
+  "Fix the billing ETL drift",
+  "Purge the outbound mail queue",
+  "Warm the edge cache on deploy",
+  "Ship structured logs to the warehouse",
 ];
 /* v2 A3 mock: one long label per name so the bubble truncation (18 + …) is visible */
 const MOCK_ACTIVITY = [
@@ -360,10 +366,16 @@ const MOCK_ACTIVITY = [
   "Polishing the onboarding screens", "Rebuilding the ingest data pipeline",
   "Tuning the search index shards", "Adding delivery retry with backoff",
   "Migrating legacy config keys",
+  "Rebuilding the metrics warehouse jobs",
+  "Fixing the billing ETL drift",
+  "Purging the outbound mail queue",
+  "Warming the edge cache on deploy",
+  "Shipping structured logs to the warehouse",
 ];
 function buildMockSnapshot(mode) {
   const now = Date.now();
-  const ages = [20e3, 2 * 60e3, 5 * 60e3, 9 * 60e3, 15 * 60e3, 26 * 60e3, 41 * 60e3];
+  const ages = [20e3, 2 * 60e3, 5 * 60e3, 9 * 60e3, 15 * 60e3, 26 * 60e3, 41 * 60e3,
+               55 * 60e3, 62 * 60e3, 71 * 60e3, 85 * 60e3, 100 * 60e3];
   const worker = (i, status) => ({
     id: "w:" + MOCK_NAMES[i],
     kind: "worker",
@@ -417,9 +429,26 @@ function buildMockSnapshot(mode) {
     desks = [mgr, worker(0, "idle"), worker(1, "idle"), worker(2, "idle")];
     more = 0;
   } else if (mode === "all") {
-    desks = [mgr, ...["running", "waiting", "done", "failed", "stopped", "idle", "idle"]
+    /* R3.4: the extra desk is IN the snapshot now (the server sends the full
+     * list up to the 20-session cap) — 9 desks → 2 pages, "1/2" + one desk
+     * on page 2. */
+    desks = [mgr, ...["running", "waiting", "done", "failed", "stopped", "idle", "idle", "idle"]
       .map((s, i) => worker(i, s))];
-    more = 2;
+    more = 1;
+  } else if (mode === "pages") {
+    /* R3.4 paging review: 13 desks → 2 pages (8 + 5). The array is built in
+     * the server's GLOBAL running-first order (the mock does not sort): the
+     * manager (running, freshest) leads, all four running desks fill page 1,
+     * page 2 has none — the running-first order is visible across pages. */
+    desks = [
+      { ...mgr, updatedAt: now - 10e3 },
+      worker(0, "running"), worker(1, "running"), worker(2, "running"),
+      worker(3, "waiting"), worker(4, "waiting"),
+      worker(5, "failed"), worker(6, "failed"),
+      worker(7, "done"), worker(8, "done"), worker(9, "stopped"),
+      worker(10, "idle"), worker(11, "idle"),
+    ];
+    more = 5;
   } else {
     const list = mode.split(",").map((s) => s.trim()).filter((s) => s && s !== "manager");
     desks = [mgr, ...list.map((s, i) => worker(i, s))];
@@ -463,25 +492,38 @@ function deskById(id) {
 }
 
 /* ============================ snapshot application ============================ */
+/* Stable seats (5.2), R3.4 paging: seats are PER PAGE. The page's 8 desks
+ * keep their slots across polls; a desk that leaves the page (removed from
+ * state, or on another page after an arrow tap) frees its slot; new desks
+ * take the first free one. */
+function assignPageSeats() {
+  const snap = state.snapshot;
+  if (!snap) return;
+  const pageDesks = snap.desks.slice(state.page * 8, (state.page + 1) * 8);
+  const seen = new Set(pageDesks.map((d) => d.id));
+  for (const id of [...state.slotAssign.keys()]) {
+    if (!seen.has(id)) state.slotAssign.delete(id);
+  }
+  const taken = new Set(state.slotAssign.values());
+  for (const d of pageDesks) {
+    if (state.slotAssign.has(d.id)) continue;
+    for (let i = 0; i < 8; i++) {
+      if (!taken.has(i)) { state.slotAssign.set(d.id, i); taken.add(i); break; }
+    }
+  }
+}
+
 function applySnapshot(snap) {
   if (!snap || !Array.isArray(snap.desks)) return;
   const prev = state.snapshot;
   state.snapshot = snap;
   state.clock = { server: snap.now || Date.now(), client: Date.now() };
 
-  /* Stable seats: a desk keeps its slot across polls (5.2); removed desks
-   * free their slot; new desks take the first free one. Server caps at 8. */
-  const seen = new Set(snap.desks.map((d) => d.id));
-  for (const id of [...state.slotAssign.keys()]) {
-    if (!seen.has(id)) state.slotAssign.delete(id);
-  }
-  const taken = new Set(state.slotAssign.values());
-  for (const d of snap.desks) {
-    if (state.slotAssign.has(d.id)) continue;
-    for (let i = 0; i < 8; i++) {
-      if (!taken.has(i)) { state.slotAssign.set(d.id, i); taken.add(i); break; }
-    }
-  }
+  /* R3.4 paging: clamp the page to the desk set — it is only pulled back
+   * when the page no longer exists (never reset by incremental changes),
+   * then assign the CURRENT page's seats. */
+  state.page = Math.min(state.page, Math.max(0, Math.ceil(snap.desks.length / 8) - 1));
+  assignPageSeats();
 
   /* "done" transition (R3.3): thumbs-up for DONE_MS, then sit. If updatedAt
    * shows the desk went done long ago, settle straight away. */
@@ -1260,6 +1302,25 @@ canvas.addEventListener("click", (e) => {
       }
     }
   }
+  /* R3.4: the ◀/▶ page arrows sit in the corridor; checked BEFORE the desk
+   * hits so they can never shadow a desk tap. An arrow is only active off
+   * the first/last page (the other one is not drawn). */
+  const totalPages = state.snapshot ? Math.max(1, Math.ceil(state.snapshot.desks.length / 8)) : 1;
+  if (SPRITES.ARROW_HITS) {
+    const prev = SPRITES.ARROW_HITS.prev, next = SPRITES.ARROW_HITS.next;
+    if (state.page > 0 && x >= prev.x && x < prev.x + prev.w && y >= prev.y && y < prev.y + prev.h) {
+      state.page--;
+      assignPageSeats();
+      closePanel();
+      return;
+    }
+    if (state.page < totalPages - 1 && x >= next.x && x < next.x + next.w && y >= next.y && y < next.y + next.h) {
+      state.page++;
+      assignPageSeats();
+      closePanel();
+      return;
+    }
+  }
   for (let i = 0; i < 8; i++) {
     const h = SPRITES.SLOT_HITS[i];
     if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
@@ -1320,7 +1381,7 @@ function frame(ts) {
     }
   }
   /* R5.2: parked when ANY desk is running or waiting; bot.busy additionally
-   * catches running desks hidden behind the 8-desk display cap. */
+   * catches running desks hidden behind the 20-session serialisation cap. */
   const parked = !!snap && (snap.bot.busy ||
     snap.desks.some((d) => d.status === "running" || d.status === "waiting"));
   updateBot(dt, parked);
@@ -1330,6 +1391,10 @@ function frame(ts) {
     fontReady: state.fontReady,
     deskAt,
     more: (snap && snap.more) || 0,
+    /* R3.4: the room pages the desk list 8 per page; the arrows + "p/q"
+     * placard only render while more > 0. */
+    page: state.page,
+    totalPages: snap ? Math.max(1, Math.ceil(snap.desks.length / 8)) : 1,
     /* R6.1: real wall values; now is extrapolated so MISSION ticks between
      * polls (same trick as the detail panel's "2m ago"). */
     wall: snap ? {
