@@ -99,6 +99,9 @@
     "…": [0, 0, 0, 0, 7],
     "+": [0, 2, 7, 2, 0], "-": [0, 0, 7, 0, 0], ".": [0, 0, 0, 0, 2],
     " ": [0, 0, 0, 0, 0],
+    /* R3.4 paging arrows (bitmap fallback for the 8px font) */
+    "<": [4, 6, 7, 6, 4], /* left triangle */
+    ">": [1, 3, 7, 3, 1], /* right triangle */
   };
 
   /* ---- slot geometry (2 rows of 4, 96px cells) ---- */
@@ -113,6 +116,15 @@
   /* R5.1: desk rectangles the BOT must never cross — the hit rects ARE the
    * desk footprint for collision (exported for the walk logic in app.js). */
   const DESK_RECTS = SLOT_HITS;
+
+  /* R3.4 paging arrows: hit rects in the corridor between the two desk rows
+   * (the bare-floor band between the carpets, y 158..206), at the room's
+   * left/right edges. They never overlap a desk hit rect, and app.js checks
+   * them BEFORE the desk hits so they can never shadow a desk tap. */
+  const ARROW_HITS = {
+    prev: { x: 0, y: 160, w: 26, h: 44 },
+    next: { x: 358, y: 160, w: 26, h: 44 },
+  };
   /* R5.2/R5.3: the BOT's parked feet position, at the coffee machine
    * (wall-mounted above the left of the back row). Also a walk waypoint. */
   const COFFEE_POS = { x: 31, y: 80 };
@@ -529,17 +541,28 @@
     drawScreen(ctx, cx - 8, y0 + 2, 16, 10, "stopped", 0, true);
   }
 
-  /* R3.4: "+N more" placard on the floor corner.
-   * LIMITATION: the remaining sessions are NOT in the snapshot (R8.4 caps it),
-   * so this tile is display-only — it cannot open a list of them. */
-  function drawMoreTile(ctx, n, t) {
+  /* R3.4: page-indicator placard on the floor corner — the same corner and
+   * frame as the old "+N more" tile, now showing "p/q" (page+1 of total
+   * pages). Drawn only while more than one page exists (more > 0). */
+  function drawPageTile(ctx, page, totalPages) {
     const y = 424;
     px(ctx, 318, y, 60, 18, PALETTE.plate);
     px(ctx, 318, y, 60, 1, PALETTE.amberDim);
     px(ctx, 318, y + 17, 60, 1, PALETTE.amberDim);
     px(ctx, 318, y, 1, 18, PALETTE.amberDim);
     px(ctx, 377, y, 1, 18, PALETTE.amberDim);
-    drawText(ctx, "+" + n + " MORE", 348, y + 5, PALETTE.amber, true, "center");
+    drawText(ctx, (page + 1) + "/" + totalPages, 348, y + 5, PALETTE.amber, true, "center");
+  }
+
+  /* R3.4: the ◀ / ▶ page arrows — pixel text in the corridor between the
+   * rows (ARROW_HITS), same amber style as the page placard. ◀ hides on the
+   * first page, ▶ on the last. Drawn last so the walking BOT never covers
+   * them; the tap handling lives in app.js (arrows are the interaction —
+   * no swipe). */
+  function drawPageArrows(ctx, page, totalPages) {
+    const y = 178; /* 8px glyph centred in the 44px corridor hit rect */
+    if (page > 0) drawText(ctx, "<", ARROW_HITS.prev.x + 13, y, PALETTE.amber, true, "center");
+    if (page < totalPages - 1) drawText(ctx, ">", ARROW_HITS.next.x + 13, y, PALETTE.amber, true, "center");
   }
 
   /* ---- BOT character (R5): a little robot, same 1px fillRect style ----
@@ -724,7 +747,8 @@
   }
 
   /* ---- the whole room, one pass per frame (5.4: 8 fps, throttled in app) ----
-   * view: { t, reduce, fontReady, deskAt[8], more, wall, bot, canWrite }
+   * view: { t, reduce, fontReady, deskAt[8], more, page, totalPages, wall,
+   *          bot, canWrite }
    *   wall (R6.1): { agentsOn, agentsRunning, missionSince, lastError, now }
    *   bot  (R5):   { x, y, frame, mode } — feet anchor, cycle frame, mode.
    *   canWrite (D-6): gates the "+ New task" whiteboard (C1).
@@ -733,6 +757,8 @@
    * 2 = in front of the front row (waypoints only land on y 80/196/288/330). */
   function drawRoom(ctx, view) {
     const { t, reduce, deskAt, more, wall, bot, canWrite } = view;
+    const page = view.page || 0; /* R3.4: 0-based current page */
+    const totalPages = view.totalPages || 1;
     setFontReady(view.fontReady);
     px(ctx, 0, 0, W, H, PALETTE.roomBg);
     drawFloor(ctx);
@@ -752,13 +778,18 @@
     }
     if (band === 2) drawBot(ctx, bot, t, reduce);
     drawLounge(ctx, t, reduce); /* below the lounge corridor: always in front */
-    if (more > 0) drawMoreTile(ctx, more);
+    /* R3.4: paging UI only while more than one page exists (more > 0);
+     * the arrows are drawn last so the BOT never occludes them. */
+    if (more > 0) {
+      drawPageArrows(ctx, page, totalPages);
+      drawPageTile(ctx, page, totalPages);
+    }
   }
 
   global.OfficeSprites = {
     W, H, WALL_H,
     PALETTE, COLORS, SLOT_HITS, WALL_HITS, FONT3X5,
-    DESK_RECTS, COFFEE_POS,
+    DESK_RECTS, ARROW_HITS, COFFEE_POS,
     deskColors,
     drawRoom,
     drawBitmapText,

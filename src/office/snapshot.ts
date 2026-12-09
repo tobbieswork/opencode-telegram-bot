@@ -22,8 +22,9 @@
  *
  * Security (R8.4, 5.5): the snapshot NEVER carries a session directory, file
  * paths, message text, or tokens. It serialises only names, statuses, short
- * labels and at most DESK_CAP desk objects — task / lastResult / lastError go
- * through src/redact.ts before leaving this function.
+ * labels and at most SESSION_CAP desk objects (the app pages them DESK_CAP
+ * per room page, R3.4) — task / lastResult / lastError go through
+ * src/redact.ts before leaving this function.
  *
  * Design notes (where the spec is silent):
  * - `state.running` is part of the input because ChatState carries no turn
@@ -32,8 +33,8 @@
  * - The manager desk's `updatedAt` is the running turn's start, else the last
  *   relayed assistant reply time (`lastRelayedTime`), else null.
  * - The wall counts (agentsOn / agentsRunning) span ALL desks of the
- *   conversation, before the 8-desk display cap, so the room's truth is not
- *   skewed by the cap.
+ *   conversation, before the SESSION_CAP serialisation cut, so the room's
+ *   truth is not skewed by the cut.
  * - Redaction happens BEFORE the 200-char cut: a secret past the cut point
  *   must not survive as an unredacted fragment.
  */
@@ -43,9 +44,10 @@ import { redactSecrets } from "../redact.js";
 
 /** The snapshot format version (office-interactions spec 5.2: `version: 2`). */
 export const SNAPSHOT_VERSION = 2;
-/** R3.4: the room shows at most 8 desks; the rest becomes the "+N more" tile. */
+/** R3.4: desks per room page; `more` counts the desks beyond one page. */
 export const DESK_CAP = 8;
-/** R8.4: the server never serialises more than 20 sessions. DESK_CAP ≤ this. */
+/** R8.4: the server never serialises more than 20 sessions — the hard cap on
+ *  the snapshot's `desks` array (the app pages it, R3.4; DESK_CAP ≤ this). */
 export const SESSION_CAP = 20;
 /** R4.1: task / lastResult are cut to 200 chars for the detail panel. */
 export const DETAIL_CHARS = 200;
@@ -140,7 +142,8 @@ export interface OfficeSnapshot {
     errorDetail?: { name: string; at: number | null; text: string | null };
   };
   desks: Desk[];
-  /** Number of desks beyond the R3.4 cap (the "+N more" tile count). */
+  /** Number of desks beyond one 8-desk room page (the page placard count,
+   *  R3.4) — kept so old clients keep rendering their "+N more" tile. */
   more: number;
   /** v2 D-6: whether the server has the write endpoints enabled
    *  (OPENCODE_TG_OFFICE_WRITE). The app hides all write UI when false. */
@@ -242,8 +245,10 @@ export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number,
   // manager ahead of workers and workers in state order.
   desks.sort((a, b) => rank(a.status) - rank(b.status) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 
-  // R8.4: never serialise more than SESSION_CAP sessions (DESK_CAP ≤ it).
-  const shown = desks.slice(0, DESK_CAP);
+  // R8.4: never serialise more than SESSION_CAP sessions. The FULL sorted
+  // list goes out (up to the cap): the app pages it 8 desks per room page
+  // (R3.4), so the old DESK_CAP slice is no longer cut here.
+  const shown = desks.slice(0, SESSION_CAP);
 
   // R5.2 / R6.1: the wall spans ALL desks of the conversation (pre-cap).
   const agentsRunning = desks.filter((d) => d.status === "running").length;
@@ -265,7 +270,7 @@ export function buildSnapshot(state: OfficeState, convKey: ConvKey, now: number,
         : {}),
     },
     desks: shown,
-    more: desks.length - shown.length,
+    more: Math.max(0, desks.length - DESK_CAP),
     canWrite: opts.canWrite ?? false,
   };
 }
