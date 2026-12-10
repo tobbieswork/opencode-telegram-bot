@@ -35,6 +35,8 @@ export interface Config {
   telegramTokenWarnings: string[];
   allowedUserIds: number[];
   allowAny: boolean;
+  /** openvpn3 profile used by /vpn (OPENCODE_TG_VPN_PROFILE). */
+  vpnProfile: string;
   opencodeDirectory: string;
   opencodeServiceUrl?: string;
   opencodeServiceUser?: string;
@@ -334,6 +336,7 @@ export function loadConfig(root: string): Config {
     telegramTokenWarnings: tokenWarnings,
     allowedUserIds,
     allowAny,
+    vpnProfile: process.env.OPENCODE_TG_VPN_PROFILE?.trim() || "/home/phatnd12/vpn-profiles/phatnd12-CADS.ovpn",
     opencodeDirectory: dir,
     opencodeServiceUrl: process.env.OPENCODE_SERVICE_URL?.trim() || undefined,
     opencodeServiceUser: process.env.OPENCODE_SERVICE_USER?.trim() || undefined,

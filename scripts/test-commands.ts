@@ -32,7 +32,7 @@ const GOLDEN = new Set([
   // manager
   "spawn", "board", "kill", "stopall", "manager", "auto", "wt", "prune",
   // control
-  "stop", "note", "btw", "ask", "review", "context", "usage", "rotation", "history", "watch", "status", "health", "reboot", "cmd", "clear", "queue", "schedule", "lang", "style", "help", "spec", "security", "sprint",
+  "stop", "note", "btw", "ask", "review", "context", "usage", "rotation", "history", "watch", "status", "health", "vpn", "reboot", "cmd", "clear", "queue", "schedule", "lang", "style", "help", "spec", "security", "sprint",
 ]);
 const GOLDEN_ALIASES = new Set(["sessions", "b", "modes", "ctx", "workers", "live"]);
 

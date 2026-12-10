@@ -100,6 +100,7 @@ import {
 } from "./commands/model.js";
 import { cmdReboot, handleRebootCallback, cmdStatus, cmdContext, cmdUsage } from "./commands/admin.js";
 import { cmdCmd, handleCmdRun, handleCmdCancel, shCallback, shCancelCallback } from "./commands/cmd.js";
+import { cmdVpn } from "./commands/vpn.js";
 import { securityCmd, handleSecurityConfirm, handleSecurityCancel, handleRoeConfirm, handleRoeSkip, secCb, secCancelCb } from "./commands/security.js";
 import { sprintCmd, handleSprintConfirm, handleSprintCancel, sprintCb, sprintCancelCb } from "./commands/sprint.js";
 import { SecurityRunManager, secRoeCb, secRoeCancelCb } from "./security/run.js";
@@ -2538,6 +2539,12 @@ export class Bot {
         return cmdStatus(this, conv, state);
       case "/health":
         return cmdHealth(this, conv, uid);
+      case "/vpn":
+        // up/down can run up to ~2 min: fire-and-forget (like /ask) so the
+        // conv queue is never held; the in-flight guard in commands/vpn.ts
+        // stops duplicate mutations.
+        this.trackPending(cmdVpn(this, conv, arg, uid ?? 0));
+        return;
       case "/context":
       case "/ctx":
         return cmdContext(this, conv, state);

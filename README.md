@@ -194,6 +194,7 @@ bot:   The last commit adds retry logic but…
 | `/usage` | Context usage per session, with a near-overflow warning |
 | `/rotation` | Manager session rotation health (context floor + history) |
 | `/health` | One line per background subsystem (OpenCode, bridge, scheduler, PR-watch, advisor, uptime, DNS heal): OK / warn / fail / off, with time of last success |
+| `/vpn [up\|down]` | CADS VPN (openvpn3): no arg = status (+ intranet probe), `up` = connect, `down` = disconnect + stale-DNS fix. Owner only |
 | `/schedule <spec> <prompt>` | Schedule a prompt to run automatically |
 | `/spec` | List the `docs/sdd/` specs of the current git repo with progress; tap one to see its tasks (running comes later) |
 | `/lang vi\|en` | Set the language: `vi` (Tiếng Việt) or `en` (English) |
@@ -374,6 +375,7 @@ All settings are environment variables (see `.env.example`).
 | `OPENCODE_TG_DNS_HEAL_MIN_FAILURES` | | `3` | Consecutive network failures before a heal may run |
 | `OPENCODE_TG_DNS_HEAL_COOLDOWN_MS` | | `600000` | Minimum gap between two heals, in ms |
 | `OPENCODE_TG_DNS_FALLBACK` | | `1.1.1.1,8.8.8.8` | Comma-separated public DNS servers for the in-process fallback resolver (used when system DNS is broken but the internet is up); empty string disables the fallback |
+| `OPENCODE_TG_VPN_PROFILE` | | `/home/phatnd12/vpn-profiles/phatnd12-CADS.ovpn` | openvpn3 profile used by `/vpn up` |
 | `OPENCODE_TG_NEXT_STEPS` | | on | Rule-based next-step buttons when a turn ends (Review / Board / New session, keep context); `0` disables (behaves exactly as before) |
 | `OPENCODE_TG_SUGGEST` | | off | Quick replies: ask the model to end a reply with `[OPTIONS: …]` buttons; `1`/`true`/`on` enables (off = identical to before) |
 | `OPENCODE_TG_NEXT_MIN_SECS` | | `90` | Min turn length (s) for the Review button on a plain session |
