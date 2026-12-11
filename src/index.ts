@@ -11,6 +11,7 @@ import { registeredPrefixes } from "./callbacks.js";
 import { configureAudit } from "./audit.js";
 import { startOfficeServer, type OfficeServer, type OfficeWriteBridge, type OfficeTaskBridge } from "./office/server.js";
 import type { ConvKey } from "./conv.js";
+import { initHoneytoken } from "./honeytoken.js";
 import net from "node:net";
 
 // This machine has no IPv6 route (IPv6 connect → ENETUNREACH). Node's
@@ -83,6 +84,11 @@ async function main(): Promise<void> {
   const auditFile = join(dirname(cfg.stateFile), "audit.log");
   configureAudit({ path: auditFile });
   log(`Audit log: ${auditFile}`);
+  // Honeypot (src/honeytoken.ts): plant a decoy token next to the state file and arm
+  // the egress trip check for all outbound text. Fail-open.
+  void initHoneytoken(join(dirname(cfg.stateFile), "honeytoken.json")).then((ht) => {
+    if (ht) log("honeypot: decoy token active (trips so far: " + ht.trips + ")");
+  });
   // Sweep stale uploads (TTL + 500 MB cap) — data/uploads is bot-owned, never
   // part of a user repo (see src/uploads.ts). One log line per startup.
   const sweep = sweepUploads(join(dirname(cfg.stateFile), "uploads"), Date.now(), {

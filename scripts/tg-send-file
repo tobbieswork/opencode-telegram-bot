@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# tg-send-file <file> [chat_id] [caption]
+# Send a local file to a Telegram chat as a document (Bot API sendDocument).
+# Token: read from the bot's systemd credential source file (chmod 600, same
+# source as the running bot). Never printed. Chat defaults to the manager group.
+set -euo pipefail
+
+TOKEN_FILE="$HOME/.config/opencode-bot/telegram-bot-token"
+[ -r "$TOKEN_FILE" ] || { echo "tg-send-file: cannot read $TOKEN_FILE" >&2; exit 1; }
+TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
+[ -n "$TOKEN" ] || { echo "tg-send-file: token file is empty" >&2; exit 1; }
+
+FILE="${1:?usage: tg-send-file <file> [chat_id] [caption]}"
+CHAT="${2:--1004495820706}"
+CAPTION="${3:-}"
+
+[ -f "$FILE" ] || { echo "tg-send-file: no such file: $FILE" >&2; exit 1; }
+
+ARGS=(-sS -X POST "https://api.telegram.org/bot${TOKEN}/sendDocument"
+      -F "chat_id=${CHAT}"
+      -F "document=@${FILE}")
+[ -n "$CAPTION" ] && ARGS+=(-F "caption=${CAPTION}")
+
+RESP="$(curl "${ARGS[@]}")"
+OK="$(printf '%s' "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ok"))' 2>/dev/null || echo false)"
+if [ "$OK" != "True" ]; then
+  # Never echo the response if it might carry the token; strip it defensively.
+  printf '%s' "$RESP" | sed "s/${TOKEN}/[token]/g" >&2
+  exit 1
+fi
+echo "sent: $(basename "$FILE") -> chat ${CHAT}"

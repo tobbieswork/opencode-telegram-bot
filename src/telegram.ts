@@ -7,6 +7,7 @@ import { Agent } from "undici";
 import { log, warn, error } from "./logger.js";
 import { ConvKey, parseConv } from "./conv.js";
 import { redactSecrets } from "./redact.js";
+import { honeytokenTripped } from "./honeytoken.js";
 import {
   DnsHealConfig,
   HealState,
@@ -26,6 +27,12 @@ import {
   shouldDisableFallback,
   recoverySummary,
 } from "./dns-heal.js";
+
+/** Egress guard: honeypot trip check (alert-only) then deterministic redaction. */
+function guardOutbound(text: string): string {
+  honeytokenTripped(text);
+  return redactSecrets(text);
+}
 
 export type Message = {
   message_id?: number;
@@ -608,7 +615,7 @@ export class Telegram {
       const last = i === chunks.length - 1;
       await this.api("sendMessage", {
         ...dest(to),
-        text: redactSecrets(chunks[i]),
+        text: guardOutbound(chunks[i]),
         parse_mode: "HTML",
         disable_web_page_preview: true,
         ...rest,
@@ -621,7 +628,7 @@ export class Telegram {
   async sendMessageId(to: ConvKey | number, text: string, opts: Record<string, unknown> = {}): Promise<number> {
     const res = await this.api<{ message_id: number }>("sendMessage", {
       ...dest(to),
-      text: redactSecrets(text),
+      text: guardOutbound(text),
       parse_mode: "HTML",
       disable_web_page_preview: true,
       ...opts,
@@ -652,7 +659,7 @@ export class Telegram {
       await this.api("sendMessageDraft", {
         ...dest(to),
         draft_id: draftID,
-        text: redactSecrets(text),
+        text: guardOutbound(text),
         ...(opts.canStop ? { can_stop: true } : {}),
       });
       return true;
@@ -674,7 +681,7 @@ export class Telegram {
   async sendRich(to: ConvKey | number, markdown: string, opts: { reply_markup?: unknown } = {}): Promise<number> {
     const res = await this.api<{ message_id: number }>("sendRichMessage", {
       ...dest(to),
-      rich_message: { markdown: redactSecrets(markdown) },
+      rich_message: { markdown: guardOutbound(markdown) },
       ...(opts.reply_markup ? { reply_markup: opts.reply_markup } : {}),
     });
     return res?.message_id ?? -1;
@@ -694,7 +701,7 @@ export class Telegram {
     if (message_thread_id) form.append("message_thread_id", String(message_thread_id));
     form.append("document", new Blob([await readFile(filePath)], { type: "text/markdown" }), basename(filePath));
     if (caption) {
-      form.append("caption", redactSecrets(caption));
+      form.append("caption", guardOutbound(caption));
       form.append("caption_parse_mode", "HTML");
       form.append("disable_web_page_preview", "true");
     }
@@ -725,7 +732,7 @@ export class Telegram {
       await this.api("editMessageText", {
         chat_id: parseConv(to).chatId,
         message_id: messageId,
-        text: redactSecrets(text),
+        text: guardOutbound(text),
         parse_mode: "HTML",
         disable_web_page_preview: true,
         ...opts,
@@ -751,7 +758,7 @@ export class Telegram {
     await this.api("editMessageText", {
       chat_id: parseConv(to).chatId,
       message_id: messageId,
-      text: redactSecrets(text),
+      text: guardOutbound(text),
       parse_mode: "HTML",
       disable_web_page_preview: true,
       ...opts,

@@ -87,6 +87,14 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("busybox sh -c id -> false (applet shell)", validateExec("busybox sh -c id") === false);
   check("'npm run x' → true (project tooling allowed)", validateExec("npm run test:unit") === true);
   check("'git status' → true", validateExec("git status") === true);
+  // git push ban: a push leaves the box (the remote); legit pushes run in the
+  // bot process (spec flow), never in a sandboxed worker script.
+  check("'git push origin main' → false", validateExec("git push origin main") === false);
+  check("'git push' → false", validateExec("git push") === false);
+  check("'git -C dir push' → false (global flag)", validateExec("git -C dir push") === false);
+  check("'git -c k=v push' → false", validateExec("git -c k=v push") === false);
+  check("VAR=x git push → false (assignment prefix)", validateExec("FOO=bar git push") === false);
+  check("'echo git push' → true (as argument, no false positive)", validateExec("echo git push") === true);
   check("interpreter name as argument → true (no false positive)", validateExec("grep -rn python3 src/") === true);
 }
 
@@ -159,6 +167,8 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("exec with $() → 403", r.status === 403, `status ${r.status}`);
   r = await rpc({ tool: "exec", params: { cmd: "node -e \"process.stdout.write(1)\"" } });
   check("exec with interpreter → 403", r.status === 403, `status ${r.status}`);
+  r = await rpc({ tool: "exec", params: { cmd: "git push origin main" } });
+  check("exec git push → 403", r.status === 403, `status ${r.status}`);
   r = await rpc({ tool: "exec", params: { cmd: "ls", cwd: "../.." } });
   check("exec cwd outside worktree → 403", r.status === 403, `status ${r.status}`);
 
