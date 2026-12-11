@@ -11,6 +11,7 @@ import { answerExpired, defineCallback, dispatchCallback, oneArg, registerCallba
 import { Orchestrator, BUSY, apCb, killCb, wtCb, boardGroup, boardReason } from "./orchestrator.js";
 import { handlePruneCallback, pruneCb } from "./orchestrator/purge.js";
 import { closeFinishedTopicsAtStartup, deleteOrphanTopicsAtStartup } from "./orchestrator/topics.js";
+import { measurePoolPressure, POOL_PRESSURE_WARN, belowMcpPoolingFix, MCP_POOLING_FIX } from "./pool-pressure.js";
 import { ScheduleStore, Scheduler } from "./scheduler.js";
 import { isUserAllowed } from "./schedule.js";
 import { Config } from "./config.js";
@@ -29,6 +30,7 @@ import {
 } from "./uploads.js";
 import { richMarkdownChunks } from "./rich.js";
 import { redactSecrets } from "./redact.js";
+import { honeytokenTripped, onHoneytokenTrip } from "./honeytoken.js";
 import { extractTrailingChoices, extractOptionsMarker, choiceCallback, choiceKeyboard, registry } from "./choices.js";
 import { scheduleForRegistration, reminderBudgetExhausted, nextScheduleAfterReminder, clampTimerDelay, stalePromptIds } from "./reminders.js";
 import { onPermissionAsked, onPermissionResolved, handlePermissionCallback } from "./commands/permission.js";
@@ -632,6 +634,9 @@ export class Bot {
       this.cfg.maxSchedules,
     );
     this.userPrefs = new UserPrefsStore(join(dirname(this.cfg.stateFile), "users.json"));
+    // Honeypot (src/honeytoken.ts): alert the owner when the decoy token appears on
+    // an egress path - a session read the bait file and echoed it outward.
+    onHoneytokenTrip((ht) => this.notifyHoneytokenTrip(ht.trips));
     if (this.cfg.advisor) {
       this.advisor = new Advisor(
         { tg, st, cfg, userPrefs: this.userPrefs, sendHtml: (c, h) => this.sendHtml(c, h), startTyping: (c) => this.startTyping(c), stopTyping: (c) => this.stopTyping(c) },
@@ -748,6 +753,29 @@ export class Bot {
     // One-shot maintenance hook: delete orphaned topics listed in OPENCODE_TG_DELETE_TOPICS
     // (entries still tracked in state are skipped — it can never delete a live topic).
     void deleteOrphanTopicsAtStartup(this.orch).catch((e) => warn("startup topic delete:", e?.message));
+    // MCP pool pressure canary: opencode serve pools one stdio MCP server set
+    // per reattached session dir and churns it every ~45-60s, so a bloated
+    // state.json is a linear RAM leak (2026-12-03 OOM storm). Read-only.
+    {
+      const p = measurePoolPressure(this.st.all());
+      if (p.pooled < POOL_PRESSURE_WARN) {
+        log(`reattached topics: ${p.pooled} (${p.pruneable} finished)`);
+      } else {
+        // Upgrade lever for the warning: builds before OpenCode v2.5.0 also pay
+        // the per-directory remote-MCP connection cost that v2.5.0's shared pool
+        // fixes. Read-only probe, fire-and-forget (start() is sync by design);
+        // an unreachable service or unknown version just drops the hint.
+        const base = `MCP pool pressure: ${p.pooled} reattached topics (${p.pruneable} finished) — /prune to shrink the MCP server pool`;
+        void this.oc
+          .serverInfo()
+          .then((info) => belowMcpPoolingFix((info as { version?: string } | undefined)?.version))
+          .then((belowFix) => {
+            const poolingHint = belowFix === true ? `; OpenCode build predates v${MCP_POOLING_FIX.join(".")} (remote-MCP pooling fix)` : "";
+            warn(base + poolingHint);
+          })
+          .catch(() => warn(base));
+      }
+    }
     // Register the Telegram /command autocomplete menu (cosmetic, best-effort).
     this.registerCommands();
     // Nudge the user to reboot the machine when uptime passes the threshold
@@ -1426,6 +1454,7 @@ export class Bot {
     const file = join(tmpdir(), `report-${Date.now()}-${reportFileSeq}.md`);
     let sent = false;
     try {
+      honeytokenTripped(content);
       await writeFile(file, redactSecrets(content), "utf8");
       await this.tg.sendDocument(conv, file, this.reportCaption(content, title));
       sent = true;
@@ -1866,6 +1895,23 @@ export class Bot {
     log(`DNS recovery: notifying user in ${conv}`);
     const minutes = Math.max(1, Math.round(rec.downMs / 60_000));
     const text = `⚠️ Bot mất kết nối Telegram ~${minutes} phút (${rec.failures} lần lỗi) — đã hồi phục. Nguyên nhân: ${rec.cause}. Cách hồi phục: ${rec.recovery}.`;
+    void this.tg.sendMessage(conv, text).catch(() => {});
+  }
+
+  /**
+   * Honeypot alert (src/honeytoken.ts): the decoy token in data/honeytoken.json
+   * appeared on an egress path - a session/agent read the bait file and echoed
+   * its content outward. One message per trip (cooldown-throttled upstream).
+   */
+  private notifyHoneytokenTrip(trips: number): void {
+    const conv = this.lastActiveConv ?? (this.cfg.allowedUserIds[0] ? String(this.cfg.allowedUserIds[0]) : undefined);
+    if (!conv) return;
+    log("honeypot: trip #" + trips + " - alerting user in " + conv);
+    const text =
+      "🚨 Honeypot: token mồi (data/honeytoken.json) vừa xuất hiện trong nội dung relay ra Telegram — một " +
+      "phiên/agent đã đọc file đó và in token ra ngoài (lần " +
+      trips +
+      "). Hãy kiểm tra các phiên đang chạy.";
     void this.tg.sendMessage(conv, text).catch(() => {});
   }
 

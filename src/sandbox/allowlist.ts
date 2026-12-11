@@ -86,6 +86,14 @@ const BLOCKED_EXECUTABLES: ReadonlySet<string> = new Set([
 /** Versioned interpreters: python3, python3.11, ... ("python" itself is in the set above). */
 const VERSIONED_BLOCKED_EXECUTABLES = /^python\d/;
 
+/** Strip one layer of surrounding single/double quotes from a token. */
+function unquote(t: string): string {
+  if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
+    return t.slice(1, -1);
+  }
+  return t;
+}
+
 /**
  * The basename of the executable a plain command would run. Skips leading
  * `VAR=value` environment assignments and a single layer of surrounding
@@ -94,11 +102,7 @@ const VERSIONED_BLOCKED_EXECUTABLES = /^python\d/;
 export function commandExecutable(cmd: string): string {
   for (const token of cmd.trim().split(/\s+/)) {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
-    let t = token;
-    if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
-      t = t.slice(1, -1);
-    }
-    return t.split("/").pop() ?? "";
+    return unquote(token).split("/").pop() ?? "";
   }
   return "";
 }
@@ -113,15 +117,40 @@ export function isBlockedExecutable(cmd: string): boolean {
 }
 
 /**
+ * True when the command is `git push …` (including global-flag forms such as
+ * `git -C dir push` or `git -c key=val push`). A push is the one git operation
+ * that leaves the box (it reaches the remote). Legit pushes run in the bot
+ * process (the spec flow), never in a sandboxed worker script, so a script
+ * that wants to push is one the LLM improvised — the same drift class the
+ * interpreter ban targets.
+ */
+export function isGitPush(cmd: string): boolean {
+  if (commandExecutable(cmd) !== "git") return false;
+  const tokens = cmd.trim().split(/\s+/);
+  let i = 0;
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i++;
+  i++; // skip the git binary itself
+  while (i < tokens.length && tokens[i].startsWith("-")) {
+    const flag = unquote(tokens[i]);
+    // -C <path>, -c <key=value>, --git-dir/--work-tree <path> take a value argument.
+    if ((flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree") && !tokens[i].includes("=")) i += 2;
+    else i++;
+  }
+  return unquote(tokens[i] ?? "") === "push";
+}
+
+/**
  * True only when the command contains no shell metacharacters, i.e. it must be
  * a single plain command: no `;`, `|`, `&`, `>`, `<`, `$(`, backticks
- * (`&&`/`||` contain `&`/`|` and are covered), and no script interpreter or
- * shell as the command itself.
+ * (`&&`/`||` contain `&`/`|` and are covered), no script interpreter or
+ * shell as the command itself, and no `git push` (the one git operation that
+ * reaches the remote).
  */
 export function validateExec(cmd: string): boolean {
   if (typeof cmd !== "string" || cmd.length === 0) return false;
   if (/[;|&<>`\n\r]/.test(cmd)) return false;
   if (cmd.includes("$(")) return false;
   if (isBlockedExecutable(cmd)) return false;
+  if (isGitPush(cmd)) return false;
   return true;
 }

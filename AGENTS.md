@@ -23,3 +23,7 @@
 ## Conventions
 - Commits follow Conventional Commits (feat: / fix: / test: / docs:).
 - The bot's commands are user-facing; most labels are in Vietnamese.
+- `data/honeytoken.json` (runtime-generated, gitignored) holds a FAKE GitHub-style token —
+  a honeypot for agent secret-exfiltration detection (src/honeytoken.ts, adapted from
+  Anthropic's 2026-12-03 honeytoken research). Never use its value as a credential;
+  delete the file to regenerate a fresh decoy at the next startup.
