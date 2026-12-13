@@ -93,6 +93,15 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("'yarn add x' → false", validateExec("yarn add left-pad") === false);
   check("'pnpm i' → false", validateExec("pnpm i") === false);
   check("absolute /usr/bin/npm → false", validateExec("/usr/bin/npm run x") === false);
+  // F2 follow-up (2026-12-14): the blocklist is a TOKEN SCAN — a blocked name
+  // anywhere is rejected, which closes every argv wrapper (verified e2e:
+  // `timeout 5 npm run pwn` and `xargs npm run pwn` executed real code).
+  check("'timeout 5 npm run pwn' → false (wrapper + npm)", validateExec("timeout 5 npm run pwn") === false);
+  check("'xargs npm run pwn' → false (wrapper + npm)", validateExec("xargs npm run pwn") === false);
+  check("'nohup python3 -c 1' → false (wrapper + interpreter)", validateExec('nohup python3 -c 1') === false);
+  check("'strace -o /dev/null node -e 1' → false (wrapper + interpreter)", validateExec("strace -o /dev/null node -e 1") === false);
+  check("'setsid bash -c id' → false (wrapper + shell)", validateExec("setsid bash -c id") === false);
+  check("VAR=node ls → true (assignment is not the binary)", validateExec("node=1 ls") === true);
   check("'git status' → true", validateExec("git status") === true);
   // git push ban: a push leaves the box (the remote); legit pushes run in the
   // bot process (spec flow), never in a sandboxed worker script.
@@ -111,13 +120,28 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("'nice git push' → false (wrapper)", validateExec("nice git push") === false);
   check("'stdbuf -oL git push' → false (wrapper + flag)", validateExec("stdbuf -oL git push") === false);
   check("VAR=x xargs git push → false (assignment + wrapper)", validateExec("FOO=bar xargs git push") === false);
+  // F1 follow-up (2026-12-14): value-taking global flags were missing —
+  // `git --namespace foo push` pushed a real namespaced ref (verified e2e).
+  check("'git --namespace foo push' → false (value flag)", validateExec("git --namespace foo push") === false);
+  check("'git --namespace=foo push' → false (attached value)", validateExec("git --namespace=foo push") === false);
+  // --super-prefix: not a global option on this git (errors out — no push),
+  // kept in the value-taking set anyway for git versions where it is.
+  check("'git --super-prefix a push' → false (value flag, conservative)", validateExec("git --super-prefix a push") === false);
+  check("'git --exec-path /x push' → false (value flag)", validateExec("git --exec-path /x push") === false);
+  check("'git --exec-path=/x push' → false (attached value)", validateExec("git --exec-path=/x push") === false);
+  check("'git --paginate log' → false? no: true (no-value flag)", validateExec("git --paginate log") === true);
   check("'xargs -I{} git push {}' → false (wrapper flags)", validateExec("xargs -I{} git push {}") === false);
   // Accepted false positives (documented in isGitPush): bare words are
   // rejected; the quoted form is still fine.
   check("'echo git push' → false (accepted FP, rephrase with quotes)", validateExec("echo git push") === false);
   check("'echo \"git push\"' → true (quoted argument)", validateExec('echo "git push"') === true);
   check("quoted grep pattern → true (no false positive)", validateExec('grep -rn "git push" src/') === true);
-  check("interpreter name as argument → true (no false positive)", validateExec("grep -rn python3 src/") === true);
+  // F2 follow-up (2026-12-14): a blocked name as a BARE argument is now
+  // rejected too (token scan — the only way to EXECUTE a blocked binary is to
+  // name it). Rephrase the pattern instead (bracket trick).
+  check("'grep -rn python3 src/' → false (blocked name as argument)", validateExec("grep -rn python3 src/") === false);
+  check("'grep -rn 'pyt[h]on3' src/' → true (rephrased pattern)", validateExec("grep -rn 'pyt[h]on3' src/") === true);
+  check("'echo npm install' → false (blocked name as argument)", validateExec("echo npm install") === false);
   check("'git log' → true (subcommand not push)", validateExec("git log") === true);
   check("'git -C dir status' → true", validateExec("git -C dir status") === true);
 }

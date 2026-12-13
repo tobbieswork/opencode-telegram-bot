@@ -14,7 +14,7 @@
 export function scriptInstruction(_lang: string): string {
   return `## Script Mode (zero-context tasks)
 
-For tasks with 5+ sequential tool steps (read multiple files, search, transform, write output), write a single script instead of calling tools one-by-one. This avoids context overflow.
+For 5+ sequential tool steps, write one script instead of calling tools one-by-one — avoids context overflow.
 
 Usage:
 const result = await rpc("read_file", { path: "src/app.ts" });
@@ -25,7 +25,7 @@ return "Done: 5 files processed, 3 TODOs found";
 Rules:
 - Available tools: read_file, write_file, grep, glob, exec
 - All paths are relative to your worktree (or absolute within it)
-- exec: one plain command — no metacharacters (; | & > < $( backticks), no interpreters/shells (node, bash, ...), no npm/yarn/pnpm, no git push (even wrapped)
+- exec: one plain command; blocked binaries (node, bash, npm, python, ...) must not appear anywhere, even as arguments (rephrase patterns, e.g. grep 'np[m]'); no metacharacters; no git push (even wrapped)
 - The script runs in 60s. Keep it simple and sequential.
 - Return a final string summary (max 500 chars).
 - Use script mode ONLY when the task is 5+ tool steps. For 1-4 steps, just call tools normally.`;
