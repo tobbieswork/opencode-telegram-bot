@@ -117,19 +117,42 @@ export function commandExecutable(cmd: string): string {
  * True when `cmd` would run a script interpreter or shell — i.e. arbitrary
  * code execution that bypasses the worktree confinement (see BLOCKED_EXECUTABLES).
  */
+/**
+ * True when a blocked binary (interpreter, shell, env, npx, package manager)
+ * appears ANYWHERE in the command — not only as the leading executable.
+ * Rationale (F2 follow-up, 2026-12-14, review of PR #431): to EXECUTE a
+ * blocked binary, its name must appear as a token in the command string —
+ * `sh -c` resolves the command (and any argv-wrapping utility's payload:
+ * `timeout 5 npm run x`, `xargs npm run x`, `nohup node -e 1`,
+ * `strace -o /dev/null bash -c id`, ...) from tokens; aliases are not
+ * expanded non-interactively, and `$(...)`/backticks are already rejected
+ * by the metacharacter check. A token scan therefore catches every wrapper,
+ * known or unknown.
+ *
+ * Accepted false positives (same documented trade-off as isGitPush):
+ * harmless commands that MENTION a blocked name as a bare argument —
+ * `echo npm install`, `grep -rn python3 src/` — are rejected too; rephrase
+ * the pattern (e.g. `grep -rn 'np[m]' src/`) and the rejection message says
+ * so.
+ */
 export function isBlockedExecutable(cmd: string): boolean {
-  const bin = commandExecutable(cmd);
-  return bin !== "" && (BLOCKED_EXECUTABLES.has(bin) || VERSIONED_BLOCKED_EXECUTABLES.test(bin));
+  for (const token of cmd.trim().split(/\s+/)) {
+    const base = unquote(token).split("/").pop() ?? "";
+    if (base !== "" && (BLOCKED_EXECUTABLES.has(base) || VERSIONED_BLOCKED_EXECUTABLES.test(base))) return true;
+  }
+  return false;
 }
 
 /**
  * True when the command would run `git push` — directly (`git push`,
- * `git -C dir push`, `git -c key=val push`) or through a pass-through
- * wrapper (`xargs git push`, `timeout 5 git push`, `nohup git push`,
- * `nice git push`, `stdbuf -oL git push`, ...): any argv-wrapping utility
- * that is not itself a blocked interpreter or shell can carry `git push` as
- * its payload, so the `git` token is looked for ANYWHERE in the command,
- * not just as the executable. A push is the one git operation that leaves
+ * `git -C dir push`, `git -c key=val push`, `git --namespace foo push`,
+ * `git --exec-path /x push`) or through a pass-through wrapper
+ * (`xargs git push`, `timeout 5 git push`, `nohup git push`, ...): any
+ * argv-wrapping utility can carry `git push` as its payload, so the `git`
+ * token is looked for ANYWHERE in the command, not just as the executable.
+ * (2026-12-14 follow-up: --namespace/--super-prefix/--exec-path were missing
+ * from the value-taking flag set, so `git --namespace foo push` slipped
+ * through — verified e2e: it pushed a namespaced ref to a real remote.) A push is the one git operation that leaves
  * the box (it reaches the remote); legit pushes run in the bot process (the
  * spec flow), never in a sandboxed worker script.
  *
@@ -148,8 +171,13 @@ export function isGitPush(cmd: string): boolean {
     let i = k + 1;
     while (i < tokens.length && tokens[i].startsWith("-")) {
       const flag = unquote(tokens[i]);
-      // -C <path>, -c <key=value>, --git-dir/--work-tree <path> take a value argument.
-      if ((flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree") && !tokens[i].includes("=")) i += 2;
+      // Global flags that take a value argument (separate token): -C <path>,
+      // -c <key=value>, --git-dir/--work-tree/--namespace/--super-prefix <v>,
+      // --exec-path <v> (optional value — consuming it is the conservative
+      // reading: `git --exec-path push` then has no subcommand at all).
+      // The attached `--flag=value` form carries its value and skips one.
+      const valueTaking = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path"];
+      if (valueTaking.includes(flag) && !tokens[i].includes("=")) i += 2;
       else i++;
     }
     if (unquote(tokens[i] ?? "") === "push") return true;
