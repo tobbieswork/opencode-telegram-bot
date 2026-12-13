@@ -58,13 +58,19 @@ export function validatePath(p: string, worktree: string): boolean {
  * - shells (sh, bash, ...) via `-c` do the same;
  * - `env` could prefix any of the above (`env node -e ...`);
  * - `npx`/`pnpx` fetch and run arbitrary registry code.
- * Plain project tooling (npm, git, grep, ...) is still allowed.
+ * Plain project tooling (git, grep, ...) is still allowed.
  */
 const BLOCKED_EXECUTABLES: ReadonlySet<string> = new Set([
   "node",
   "nodejs",
   "deno",
   "bun",
+  // package managers: `npm run <script>` / `npm install` execute package.json
+  // lifecycle scripts through a shell, and `write_file` may edit package.json —
+  // the same arbitrary-code-execution hole the interpreter ban above targets.
+  "npm",
+  "yarn",
+  "pnpm",
   "tsx",
   "python",
   "ruby",
@@ -117,33 +123,46 @@ export function isBlockedExecutable(cmd: string): boolean {
 }
 
 /**
- * True when the command is `git push …` (including global-flag forms such as
- * `git -C dir push` or `git -c key=val push`). A push is the one git operation
- * that leaves the box (it reaches the remote). Legit pushes run in the bot
- * process (the spec flow), never in a sandboxed worker script, so a script
- * that wants to push is one the LLM improvised — the same drift class the
- * interpreter ban targets.
+ * True when the command would run `git push` — directly (`git push`,
+ * `git -C dir push`, `git -c key=val push`) or through a pass-through
+ * wrapper (`xargs git push`, `timeout 5 git push`, `nohup git push`,
+ * `nice git push`, `stdbuf -oL git push`, ...): any argv-wrapping utility
+ * that is not itself a blocked interpreter or shell can carry `git push` as
+ * its payload, so the `git` token is looked for ANYWHERE in the command,
+ * not just as the executable. A push is the one git operation that leaves
+ * the box (it reaches the remote); legit pushes run in the bot process (the
+ * spec flow), never in a sandboxed worker script.
+ *
+ * Accepted false positives (deliberate trade-off, 2026-12-13): harmless
+ * commands that mention the words as bare arguments — `echo git push`,
+ * `grep git push file` — are now rejected too; the quoted form
+ * (`echo "git push"`, `grep "git push" file`) is still allowed, and the
+ * rejection message tells the caller to rephrase.
  */
 export function isGitPush(cmd: string): boolean {
-  if (commandExecutable(cmd) !== "git") return false;
   const tokens = cmd.trim().split(/\s+/);
-  let i = 0;
-  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i++;
-  i++; // skip the git binary itself
-  while (i < tokens.length && tokens[i].startsWith("-")) {
-    const flag = unquote(tokens[i]);
-    // -C <path>, -c <key=value>, --git-dir/--work-tree <path> take a value argument.
-    if ((flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree") && !tokens[i].includes("=")) i += 2;
-    else i++;
+  for (let k = 0; k < tokens.length; k++) {
+    const base = (unquote(tokens[k]).split("/").pop() ?? "");
+    if (base !== "git") continue;
+    // From the `git` token: skip global flags, then the subcommand must be `push`.
+    let i = k + 1;
+    while (i < tokens.length && tokens[i].startsWith("-")) {
+      const flag = unquote(tokens[i]);
+      // -C <path>, -c <key=value>, --git-dir/--work-tree <path> take a value argument.
+      if ((flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree") && !tokens[i].includes("=")) i += 2;
+      else i++;
+    }
+    if (unquote(tokens[i] ?? "") === "push") return true;
   }
-  return unquote(tokens[i] ?? "") === "push";
+  return false;
 }
 
 /**
  * True only when the command contains no shell metacharacters, i.e. it must be
  * a single plain command: no `;`, `|`, `&`, `>`, `<`, `$(`, backticks
- * (`&&`/`||` contain `&`/`|` and are covered), no script interpreter or
- * shell as the command itself, and no `git push` (the one git operation that
+ * (`&&`/`||` contain `&`/`|` and are covered), no script interpreter,
+ * shell or package manager as the command itself, and no `git push` —
+ * directly or wrapped (`xargs git push`, ...; the one git operation that
  * reaches the remote).
  */
 export function validateExec(cmd: string): boolean {

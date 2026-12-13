@@ -85,7 +85,14 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("'tsx -e' → false (TS interpreter)", validateExec('tsx -e "1"') === false);
   check("'npx' → false (registry code)", validateExec("npx some-pkg") === false);
   check("busybox sh -c id -> false (applet shell)", validateExec("busybox sh -c id") === false);
-  check("'npm run x' → true (project tooling allowed)", validateExec("npm run test:unit") === true);
+  // package-manager ban (F2, 2026-12-13): `npm run <script>` / `npm install`
+  // execute package.json scripts through a shell, and write_file may edit
+  // package.json — arbitrary code execution, the interpreter ban's threat.
+  check("'npm run x' → false (script execution)", validateExec("npm run test:unit") === false);
+  check("'npm install' → false (lifecycle scripts)", validateExec("npm install left-pad") === false);
+  check("'yarn add x' → false", validateExec("yarn add left-pad") === false);
+  check("'pnpm i' → false", validateExec("pnpm i") === false);
+  check("absolute /usr/bin/npm → false", validateExec("/usr/bin/npm run x") === false);
   check("'git status' → true", validateExec("git status") === true);
   // git push ban: a push leaves the box (the remote); legit pushes run in the
   // bot process (spec flow), never in a sandboxed worker script.
@@ -94,8 +101,25 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("'git -C dir push' → false (global flag)", validateExec("git -C dir push") === false);
   check("'git -c k=v push' → false", validateExec("git -c k=v push") === false);
   check("VAR=x git push → false (assignment prefix)", validateExec("FOO=bar git push") === false);
-  check("'echo git push' → true (as argument, no false positive)", validateExec("echo git push") === true);
+  // F1 (2026-12-13): wrapped pushes — the ban used to only fire when `git`
+  // was the executable, so any argv-wrapping utility carried a real push
+  // through (verified e2e against a bare remote). `git` is now looked for
+  // anywhere in the token stream.
+  check("'xargs git push' → false (wrapper bypass)", validateExec("xargs git push") === false);
+  check("'timeout 5 git push' → false (wrapper + duration)", validateExec("timeout 5 git push") === false);
+  check("'nohup git push' → false (wrapper)", validateExec("nohup git push") === false);
+  check("'nice git push' → false (wrapper)", validateExec("nice git push") === false);
+  check("'stdbuf -oL git push' → false (wrapper + flag)", validateExec("stdbuf -oL git push") === false);
+  check("VAR=x xargs git push → false (assignment + wrapper)", validateExec("FOO=bar xargs git push") === false);
+  check("'xargs -I{} git push {}' → false (wrapper flags)", validateExec("xargs -I{} git push {}") === false);
+  // Accepted false positives (documented in isGitPush): bare words are
+  // rejected; the quoted form is still fine.
+  check("'echo git push' → false (accepted FP, rephrase with quotes)", validateExec("echo git push") === false);
+  check("'echo \"git push\"' → true (quoted argument)", validateExec('echo "git push"') === true);
+  check("quoted grep pattern → true (no false positive)", validateExec('grep -rn "git push" src/') === true);
   check("interpreter name as argument → true (no false positive)", validateExec("grep -rn python3 src/") === true);
+  check("'git log' → true (subcommand not push)", validateExec("git log") === true);
+  check("'git -C dir status' → true", validateExec("git -C dir status") === true);
 }
 
 // ── RPC server ───────────────────────────────────────────────────────────────
