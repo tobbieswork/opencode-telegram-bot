@@ -125,9 +125,11 @@ export function commandExecutable(cmd: string): string {
  * `sh -c` resolves the command (and any argv-wrapping utility's payload:
  * `timeout 5 npm run x`, `xargs npm run x`, `nohup node -e 1`,
  * `strace -o /dev/null bash -c id`, ...) from tokens; aliases are not
- * expanded non-interactively, and `$(...)`/backticks are already rejected
- * by the metacharacter check. A token scan therefore catches every wrapper,
- * known or unknown.
+ * expanded non-interactively, and `$(...)`/backticks — and, since F3
+ * (2026-12-15), every other `$` form, since a bare `$VAR` can resolve as
+ * the COMMAND WORD itself (`$SHELL -c id`, verified live e2e) — are
+ * rejected by the metacharacter check. A token scan therefore catches every
+ * wrapper of a LITERALLY spelled blocked name, known or unknown.
  *
  * Accepted false positives (same documented trade-off as isGitPush):
  * harmless commands that MENTION a blocked name as a bare argument —
@@ -187,16 +189,21 @@ export function isGitPush(cmd: string): boolean {
 
 /**
  * True only when the command contains no shell metacharacters, i.e. it must be
- * a single plain command: no `;`, `|`, `&`, `>`, `<`, `$(`, backticks
- * (`&&`/`||` contain `&`/`|` and are covered), no script interpreter,
- * shell or package manager as the command itself, and no `git push` —
- * directly or wrapped (`xargs git push`, ...; the one git operation that
- * reaches the remote).
+ * a single plain command: no `;`, `|`, `&`, `>`, `<`, backticks, ANY `$`
+ * (`$(...)`, `$VAR`, `${VAR}` — `&&`/`||` contain `&`/`|` and are covered),
+ * no script interpreter, shell or package manager anywhere in the token
+ * stream, and no `git push` — directly or wrapped (`xargs git push`, ...;
+ * the one git operation that reaches the remote).
+ *
+ * F3 (2026-12-15, live e2e): only `$(` was blocked, so a bare `$VAR` could
+ * resolve AS THE COMMAND WORD — with the bot env's `SHELL=/bin/bash`,
+ * `$SHELL -c id` passed validation and executed arbitrary code. Every `$`
+ * form is now rejected; accepted trade-off: legitimate `$` uses
+ * (`awk '{print $1}'`, shell variables) are rejected too — rephrase.
  */
 export function validateExec(cmd: string): boolean {
   if (typeof cmd !== "string" || cmd.length === 0) return false;
-  if (/[;|&<>`\n\r]/.test(cmd)) return false;
-  if (cmd.includes("$(")) return false;
+  if (/[;|&<>`$\n\r]/.test(cmd)) return false;
   if (isBlockedExecutable(cmd)) return false;
   if (isGitPush(cmd)) return false;
   return true;

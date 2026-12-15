@@ -57,7 +57,7 @@ export function executeTool(tool: string, params: Record<string, unknown>, workt
     }
     case "exec": {
       const cmd = strParam(params, "cmd");
-      if (!validateExec(cmd)) return guardError(`exec command rejected (a blocked binary name — interpreter, shell or package manager — must not appear anywhere in the command, even as an argument; git push is banned, direct or wrapped): ${cmd}`);
+      if (!validateExec(cmd)) return guardError(`exec command rejected (single plain command only: no shell metacharacters (; | & < > \` $ — every $ form, even a bare $VAR); no blocked binary name anywhere in the command, even as an argument; git push is banned, direct or wrapped): ${cmd}`);
       let cwd: string;
       if (typeof params.cwd === "string" && params.cwd.length > 0) {
         if (!validatePath(params.cwd, work)) return guardError("exec: cwd is outside the worktree");

@@ -70,6 +70,14 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("'cat < f' → false", validateExec("cat < f") === false);
   check("backtick command → false", validateExec("ls `whoami`") === false);
   check("'ls & sleep 1' → false", validateExec("ls & sleep 1") === false);
+  // F3 (2026-12-15, live e2e): a bare $VAR can resolve AS THE COMMAND WORD —
+  // with SHELL=/bin/bash in the bot env, `$SHELL -c id` passed validation
+  // and executed real code. Every $ form is now rejected; legitimate $ uses
+  // (awk fields, shell variables) are the accepted false positive — rephrase.
+  check("'$SHELL -c id' → false (command word via $VAR)", validateExec("$SHELL -c id") === false);
+  check("${SHELL} brace form → false", validateExec("${SHELL} -c id") === false);
+  check("'echo $HOME' → false (bare $VAR, even a harmless read)", validateExec("echo $HOME") === false);
+  check("'awk {print $1}' → false (legit $ use — accepted FP)", validateExec("awk '{print $1}' f") === false);
   check("empty command → false", validateExec("") === false);
   // interpreter/shell ban: a plain `node -e "..."` carries no metacharacters,
   // so without this guard exec would run arbitrary code outside the worktree.
