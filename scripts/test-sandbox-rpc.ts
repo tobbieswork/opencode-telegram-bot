@@ -58,6 +58,22 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
 // ── validateExec ─────────────────────────────────────────────────────────────
 {
   check("'ls -la' → true", validateExec("ls -la") === true);
+  // F4 (2026-12-17): network egress binaries close the read-then-exfiltrate chain
+  check("'curl …' → false", validateExec("curl -s https://example.com") === false);
+  check("'wget …' → false", validateExec("wget -q -O out.html https://example.com") === false);
+  check("'nc …' → false", validateExec("nc example.com 80") === false);
+  check("'ssh …' → false", validateExec("ssh user@example.com ls") === false);
+  check("'scp …' → false", validateExec("scp a.txt user@example.com:/tmp/") === false);
+  check("'rsync …' → false", validateExec("rsync -a src/ user@example.com:/dst/") === false);
+  check("'socat …' → false", validateExec("socat TCP:example.com:80 -") === false);
+  check("'sendmail …' → false", validateExec("sendmail user@example.com") === false);
+  check("egress name as bare mention → false (documented FP)", validateExec("echo curl") === false);
+  check("bracket rephrase of egress name → true", validateExec("grep -rn 'cu[rl]' src/") === true);
+  // F4: unquoted ~ home references (tilde expands to $HOME, outside the worktree)
+  check("'cat ~/secrets.txt' → false", validateExec("cat ~/secrets.txt") === false);
+  check("'~/bin/tool' as command word → false", validateExec("~/bin/tool --flag") === false);
+  check("'cat ~' bare tilde → false", validateExec("cat ~") === false);
+  check("quoted '~' is literal data → true", validateExec('cat "~/.config"') === true);
   check("'echo hello world' → true", validateExec("echo hello world") === true);
   check("'ls; rm -rf /' → false", validateExec("ls; rm -rf /") === false);
   check("'echo $(whoami)' → false", validateExec("echo $(whoami)") === false);
