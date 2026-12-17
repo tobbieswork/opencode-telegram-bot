@@ -116,6 +116,8 @@ export function secretEnvKeys(): readonly string[] {
     "OPENCODE_SERVICE_USER",
     "OPENCODE_SERVICE_PASSWORD",
     "OPENCODE_TG_DASHBOARD_CLIENT_SECRET",
+    // loopback ASR sidecar token (P2 voice feature; the worker inherits process.env)
+    "OPENCODE_TG_ASR_TOKEN",
   ];
 }
 
