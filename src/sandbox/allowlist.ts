@@ -88,6 +88,26 @@ const BLOCKED_EXECUTABLES: ReadonlySet<string> = new Set([
   "env",
   "npx",
   "pnpx",
+  // network egress (F4, 2026-12-17): these can read-then-exfiltrate any file
+  // the bot user can read (verified e2e: `curl` passed and reached the
+  // network from a scratch worktree). Legit HTTP from workers goes through
+  // the webfetch tool, which is not sandbox-exec. `git` stays allowed: push
+  // is banned below, and clone/fetch only ever pulls IN.
+  "curl",
+  "wget",
+  "nc",
+  "ncat",
+  "ssh",
+  "scp",
+  "sftp",
+  "rsync",
+  "telnet",
+  "ftp",
+  "lftp",
+  "socat",
+  "msmtp",
+  "sendmail",
+  "swaks",
 ]);
 /** Versioned interpreters: python3, python3.11, ... ("python" itself is in the set above). */
 const VERSIONED_BLOCKED_EXECUTABLES = /^python\d/;
@@ -200,11 +220,29 @@ export function isGitPush(cmd: string): boolean {
  * `$SHELL -c id` passed validation and executed arbitrary code. Every `$`
  * form is now rejected; accepted trade-off: legitimate `$` uses
  * (`awk '{print $1}'`, shell variables) are rejected too — rephrase.
+ *
+ * F4 (2026-12-17): network egress binaries (curl, ssh, nc, ...) joined the
+ * blocklist and unquoted `~` home references are rejected — together they
+ * close the read-then-exfiltrate chain (see isHomeRef, BLOCKED_EXECUTABLES).
  */
+/**
+ * True when the command carries an UNQUOTED home reference: a token that
+ * starts with `~` (`~`, `~/bin/tool`, `~user/.ssh`). `/bin/sh -c` expands
+ * those to $HOME paths, so a sandboxed worker could read files outside the
+ * worktree (verified e2e 2026-12-17: `cat ~/.git-credentials`). A quoted
+ * `~` is literal data and stays allowed. Accepted residual (documented):
+ * a `~` inside an assignment VALUE (`FOO=~/x cmd`) is not caught, because
+ * the token starts with the variable name, not `~`.
+ */
+export function isHomeRef(cmd: string): boolean {
+  return cmd.trim().split(/\s+/).some((t) => t.startsWith("~"));
+}
+
 export function validateExec(cmd: string): boolean {
   if (typeof cmd !== "string" || cmd.length === 0) return false;
   if (/[;|&<>`$\n\r]/.test(cmd)) return false;
   if (isBlockedExecutable(cmd)) return false;
   if (isGitPush(cmd)) return false;
+  if (isHomeRef(cmd)) return false;
   return true;
 }

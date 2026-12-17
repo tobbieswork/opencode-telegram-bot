@@ -25,7 +25,7 @@ return "Done: 5 files processed, 3 TODOs found";
 Rules:
 - Available tools: read_file, write_file, grep, glob, exec
 - All paths are relative to your worktree (or absolute within it)
-- exec: one plain command; blocked binaries (node, bash, npm, python, ...) must not appear anywhere, even as arguments (rephrase patterns, e.g. grep 'np[m]'); no metacharacters; no git push (even wrapped)
+- exec: one plain command; blocked binaries (node, bash, npm, python, curl, ssh, ...) must not appear anywhere, even as arguments (rephrase, e.g. grep 'np[m]'); no metacharacters; no ~ paths; no git push (even wrapped)
 - The script runs in 60s. Keep it simple and sequential.
 - Return a final string summary (max 500 chars).
 - Use script mode ONLY when the task is 5+ tool steps. For 1-4 steps, just call tools normally.`;
