@@ -238,6 +238,56 @@ export function isHomeRef(cmd: string): boolean {
   return cmd.trim().split(/\s+/).some((t) => t.startsWith("~"));
 }
 
+/**
+ * True when the command has a non-flag ARGUMENT that does not resolve
+ * INSIDE `worktree` — an absolute path (`cat /etc/passwd`,
+ * `cat /home/<user>/.git-credentials`), parent traversal (`ls ..`,
+ * `head ../../etc/hosts`), or an in-worktree name that realpaths outside
+ * through a symlink (`cat escape-link`).
+ *
+ * F5 (2026-12-18): F4 closed the read-then-exfiltrate chain's egress side
+ * (network binaries) and its `~` read side (isHomeRef), but the absolute-path
+ * read side stayed open — verified: validateExec alone passes
+ * `cat /home/<user>/.config/gh/hosts.yml`, which carries no metacharacters,
+ * names no blocked binary, and no `~` token, yet reads any file the bot user
+ * can read into the worker's context. The worker's report is the remaining
+ * egress (it reaches the higher-privilege manager agent — cf. the IPI
+ * demarcation in src/reactions.ts). /bin/sh neither expands nor re-resolves
+ * argument tokens, so containment is checked with the same lexical + realpath
+ * logic validatePath applies to read_file/write_file/grep/glob — which also
+ * catches symlink escapes. The two-step `ln -s /outside link` + `cat link`
+ * escape is closed too, because `ln`'s own target argument is checked.
+ *
+ * Skipped: leading `VAR=value` assignments and the command word itself (its
+ * basename is what isBlockedExecutable polices — `/usr/bin/git status` stays
+ * legal); flag tokens (an attached `--flag=/path` value is not path-checked —
+ * accepted residual, the same flags isGitPush walks); empty tokens. Quoted
+ * tokens are UNQUOTED before the check: sh strips the quotes, so
+ * `cat "/etc/passwd"` opens the file — the quotes are no protection.
+ * Accepted false positives (same documented trade-off as isGitPush): a
+ * quoted absolute path used as literal DATA (`echo "/etc/hosts"`) is
+ * rejected — rephrase; and a relative argument is checked against the
+ * worktree ROOT even when a sub-directory cwd is passed (rephrase with a
+ * deeper relative or the worktree-absolute path).
+ */
+export function isOutsideWorktreeArg(cmd: string, worktree: string): boolean {
+  if (typeof cmd !== "string" || cmd.length === 0) return false;
+  if (typeof worktree !== "string" || worktree.length === 0) return true; // fail closed
+  const tokens = cmd.trim().split(/\s+/);
+  // Skip leading VAR=value assignments, then the command word (the executable).
+  let k = 0;
+  while (k < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[k])) k++;
+  k++;
+  for (; k < tokens.length; k++) {
+    const raw = tokens[k];
+    if (raw.startsWith("-")) continue; // flag / attached --flag=value (documented)
+    const t = unquote(raw);
+    if (t === "") continue;
+    if (!validatePath(t, worktree)) return true;
+  }
+  return false;
+}
+
 export function validateExec(cmd: string): boolean {
   if (typeof cmd !== "string" || cmd.length === 0) return false;
   if (/[;|&<>`$\n\r]/.test(cmd)) return false;

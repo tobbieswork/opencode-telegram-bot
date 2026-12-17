@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TOOL_ALLOWLIST, validateTool, validatePath, validateExec } from "../src/sandbox/allowlist.js";
+import { TOOL_ALLOWLIST, validateTool, validatePath, validateExec, isOutsideWorktreeArg } from "../src/sandbox/allowlist.js";
 import { startRpcServer, stopRpcServer } from "../src/sandbox/rpc-server.js";
 
 let failures = 0;
@@ -170,6 +170,38 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("'git -C dir status' → true", validateExec("git -C dir status") === true);
 }
 
+// ── isOutsideWorktreeArg (F5, 2026-12-18) ────────────────────────────────────
+{
+  // The absolute-path read side F4 left open (validateExec alone passes all of these)
+  check("F5 'cat /etc/passwd' → true", isOutsideWorktreeArg("cat /etc/passwd", wt) === true);
+  check("F5 'cat <outside>/secret.txt' → true", isOutsideWorktreeArg(`cat ${outside}/secret.txt`, wt) === true);
+  check("F5 'head -5 /home/x/.git-credentials' → true", isOutsideWorktreeArg("head -5 /home/x/.git-credentials", wt) === true);
+  check("F5 'ls ..' → true (bare traversal)", isOutsideWorktreeArg("ls ..", wt) === true);
+  check("F5 'ls ../..' → true", isOutsideWorktreeArg("ls ../..", wt) === true);
+  check("F5 'grep -rn x /etc' → true", isOutsideWorktreeArg("grep -rn x /etc", wt) === true);
+  check("F5 'find / -name id_rsa' → true", isOutsideWorktreeArg("find / -name id_rsa", wt) === true);
+  check("F5 'touch /tmp/pwned' → true (write outside)", isOutsideWorktreeArg("touch /tmp/pwned", wt) === true);
+  // sh strips the quotes — a quoted absolute path still opens the file
+  check("F5 quoted absolute → true", isOutsideWorktreeArg('cat "/etc/passwd"', wt) === true);
+  // a slash-free symlink name pointing outside (the two-step ln -s escape)
+  check("F5 'cat escape-link' → true (symlink name)", isOutsideWorktreeArg("cat escape-link", wt) === true);
+  // inside the worktree: relative, nested, traversal-that-stays, worktree-absolute
+  check("F5 'cat a.txt' → false", isOutsideWorktreeArg("cat a.txt", wt) === false);
+  check("F5 'cat sub/b.txt' → false", isOutsideWorktreeArg("cat sub/b.txt", wt) === false);
+  check("F5 'sub/../a.txt' stays inside → false", isOutsideWorktreeArg("cat sub/../a.txt", wt) === false);
+  check("F5 worktree-absolute inside → false", isOutsideWorktreeArg(`cat ${wt}/a.txt`, wt) === false);
+  check("F5 'ls .' → false", isOutsideWorktreeArg("ls .", wt) === false);
+  check("F5 not-yet-existing inside → false", isOutsideWorktreeArg("touch sub/new-file.txt", wt) === false);
+  // the command word is not path-checked (its basename is blocklist-policed)
+  check("F5 '/usr/bin/git status' → false", isOutsideWorktreeArg("/usr/bin/git status", wt) === false);
+  check("F5 'FOO=bar cat a.txt' → false (assignment skipped)", isOutsideWorktreeArg("FOO=bar cat a.txt", wt) === false);
+  // attached flag values stay unchecked (documented residual)
+  check("F5 'git --exec-path=/x status' → false", isOutsideWorktreeArg("git --exec-path=/x status", wt) === false);
+  // accepted FP (same convention as isGitPush): literal data with a slash
+  check("F5 'echo \"/etc/hosts\"' → true (accepted FP, rephrase)", isOutsideWorktreeArg('echo "/etc/hosts"', wt) === true);
+  check("F5 empty worktree → true (fail closed)", isOutsideWorktreeArg("cat a.txt", "") === true);
+}
+
 // ── RPC server ───────────────────────────────────────────────────────────────
 {
   const { port, stop } = await startRpcServer("test-token", wt);
@@ -243,6 +275,14 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("exec git push → 403", r.status === 403, `status ${r.status}`);
   r = await rpc({ tool: "exec", params: { cmd: "ls", cwd: "../.." } });
   check("exec cwd outside worktree → 403", r.status === 403, `status ${r.status}`);
+
+  // F5 (2026-12-18): path arguments outside the worktree → 403
+  r = await rpc({ tool: "exec", params: { cmd: "cat /etc/passwd" } });
+  check("exec absolute path outside → 403", r.status === 403, `status ${r.status} ${JSON.stringify(r.json)}`);
+  r = await rpc({ tool: "exec", params: { cmd: "ls ../.." } });
+  check("exec traversal outside → 403", r.status === 403, `status ${r.status} ${JSON.stringify(r.json)}`);
+  r = await rpc({ tool: "exec", params: { cmd: "cat a.txt" } });
+  check("exec inside worktree still → 200", r.status === 200, `status ${r.status}`);
 
   // wrong token → 401
   r = await rpc({ tool: "read_file", params: { path: "a.txt" } }, "wrong-token");

@@ -1,7 +1,7 @@
 import { execSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { validateTool, validatePath, validateExec } from "./allowlist.js";
+import { validateTool, validatePath, validateExec, isOutsideWorktreeArg } from "./allowlist.js";
 
 /** A tool call rejected by the sandbox guards (unknown tool, path outside the worktree, disallowed exec command). */
 export class ToolError extends Error {}
@@ -58,6 +58,7 @@ export function executeTool(tool: string, params: Record<string, unknown>, workt
     case "exec": {
       const cmd = strParam(params, "cmd");
       if (!validateExec(cmd)) return guardError(`exec command rejected (single plain command only: no shell metacharacters (; | & < > \` $ — every $ form, even a bare $VAR); no blocked binary name anywhere in the command, even as an argument — interpreters, shells, package managers AND network egress tools (curl, wget, nc, ssh, scp, rsync, ...); git push is banned, direct or wrapped; no ~ home references): ${cmd}`);
+      if (isOutsideWorktreeArg(cmd, work)) return guardError(`exec command rejected (path argument outside the worktree — F5: every non-flag argument must resolve inside the worktree; rephrase relative to the worktree root or with a worktree-absolute path): ${cmd}`);
       let cwd: string;
       if (typeof params.cwd === "string" && params.cwd.length > 0) {
         if (!validatePath(params.cwd, work)) return guardError("exec: cwd is outside the worktree");
