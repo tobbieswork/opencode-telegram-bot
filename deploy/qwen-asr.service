@@ -1,0 +1,18 @@
+[Unit]
+Description=Qwen3-ASR sidecar (loopback, 127.0.0.1:43101)
+After=network.target
+
+[Service]
+WorkingDirectory=%h/.local/share/opencode-asr
+ExecStart=%h/.local/share/opencode-asr/venv/bin/python %h/fpt/opencode-telegram-bot/tools/asr-sidecar/server.py
+Restart=on-failure
+RestartSec=5
+MemoryMax=5G
+Environment=HF_HOME=%h/.local/share/opencode-asr/hf
+Environment=ASR_HOST=127.0.0.1
+Environment=ASR_PORT=43101
+Environment=ASR_MODEL=Qwen/Qwen3-ASR-0.6B
+EnvironmentFile=%h/.local/state/opencode-asr.env
+
+[Install]
+WantedBy=default.target

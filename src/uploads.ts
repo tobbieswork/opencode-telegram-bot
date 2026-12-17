@@ -4,7 +4,7 @@ import type { Message, Telegram } from "./telegram.js";
 
 /** The media kinds this feature accepts — exactly what the model can read. */
 export interface UploadMedia {
-  kind: "document" | "photo";
+  kind: "document" | "photo" | "voice";
   fileId: string;
   fileName?: string; // document only
   fileSize?: number; // bytes (metadata from Telegram)
@@ -235,4 +235,82 @@ export function ensureUploadDir(dataDir: string, conv: string): string {
   const dir = uploadDirFor(dataDir, conv);
   mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+// ── ASR scratch dir (voice transcripts; voice-asr-spec.md §6.3/6.5) ────────
+/** Total cap on data/tmp/asr; the startup sweep trims to this. */
+export const ASR_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+
+/** Bot-owned ASR scratch dir for a conversation: <dataDir>/tmp/asr/<chatId>[_<threadId>]/. */
+export function asrDirFor(dataDir: string, conv: string): string {
+  const [chatId, threadId] = conv.split(":");
+  const convSafe = threadId ? `${chatId}_${threadId}` : chatId;
+  return join(dataDir, "tmp", "asr", convSafe);
+}
+
+export function ensureAsrDir(dataDir: string, conv: string): string {
+  const dir = asrDirFor(dataDir, conv);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * Startup sweep of the ASR scratch dir (same shape as sweepUploads — voice
+ * files normally live seconds; the sweep is a safety net for crash leftovers).
+ */
+export function sweepAsrDirs(
+  root: string,
+  now: number,
+  opts: { ttlMs: number; maxBytes: number },
+): { files: number; bytes: number } {
+  const found: { path: string; mtime: number; size: number }[] = [];
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) {
+        try {
+          const st = statSync(p);
+          found.push({ path: p, mtime: st.mtimeMs, size: st.size });
+        } catch {
+          /* gone mid-walk */
+        }
+      }
+    }
+  };
+  walk(root);
+  if (!found.length) return { files: 0, bytes: 0 };
+  let files = 0;
+  let bytes = 0;
+  for (const p of planCleanup(found, now, opts)) {
+    try {
+      const st = statSync(p);
+      unlinkSync(p);
+      files++;
+      bytes += st.size;
+    } catch {
+      /* already gone */
+    }
+  }
+  let subdirs: string[];
+  try {
+    subdirs = readdirSync(root);
+  } catch {
+    return { files, bytes };
+  }
+  for (const d of subdirs) {
+    const p = join(root, d);
+    try {
+      if (statSync(p).isDirectory() && readdirSync(p).length === 0) rmdirSync(p);
+    } catch {
+      /* racy or not empty */
+    }
+  }
+  return { files, bytes };
 }

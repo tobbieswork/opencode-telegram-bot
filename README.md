@@ -350,6 +350,10 @@ All settings are environment variables (see `.env.example`).
 | `OPENCODE_TG_UPLOADS` | | off | `1` = accept document/photo uploads and attach their path to the prompt |
 | `OPENCODE_TG_UPLOAD_MAX_MB` | | `20` | Per-file upload cap in MB (Telegram Bot API ceiling is 20) |
 | `OPENCODE_TG_UPLOAD_TTL_DAYS` | | `7` | Days before saved uploads are cleaned up |
+| `OPENCODE_TG_ASR` | | off | Sidecar base URL (e.g. `http://127.0.0.1:43101`); set to enable voice → transcript (Qwen3-ASR), off = text-only decline |
+| `OPENCODE_TG_ASR_TOKEN` | | empty | `X-ASR-Token` for the sidecar (leave empty in dev mode) |
+| `OPENCODE_TG_ASR_MAX_S` | | `120` | Voice duration cap in seconds (D7: RTF 0.66 on this CPU) |
+| `OPENCODE_TG_ASR_MAX_B` | | `5242880` | Voice byte cap (matches the sidecar 413 threshold) |
 | `OPENCODE_TG_USAGE_WARN_PCT` | | `80` | `/usage` warns when a session's context passes this percent |
 | `OPENCODE_TG_USAGE_MAX_ROWS` | | `10` | Max sessions listed by `/usage` |
 | `OPENCODE_TG_USAGE_ACTIVE_HOURS` | | `24` | Only sessions active within this many hours appear in `/usage` |

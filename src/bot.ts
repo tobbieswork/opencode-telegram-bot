@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { writeFile, unlink } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
@@ -26,9 +26,11 @@ import {
   downloadToFile,
   humanBytes,
   ensureUploadDir,
+  ensureAsrDir,
   type UploadMedia,
 } from "./uploads.js";
 import { richMarkdownChunks } from "./rich.js";
+import { AsrError, fetchTranscript, transcriptPrompt, type AsrFailure } from "./asr.js";
 import { redactSecrets } from "./redact.js";
 import { markBidiControls } from "./bidi.js";
 import { honeytokenTripped, onHoneytokenTrip } from "./honeytoken.js";
@@ -1244,9 +1246,15 @@ export class Bot {
       }
     }
     if (!text) {
+      // Voice + ASR gate on: transcribe, then treat the transcript as typed text.
+      if (msg.voice && this.cfg.asr) {
+        await this.handleVoiceMessage(conv, uid, msg);
+        return;
+      }
       // A media-only message (sticker/photo/voice/…): acknowledge instead of
       // dropping it silently. Strangers are still ignored, as before.
       if (hasNonTextContent(msg)) {
+
         if (this.allowed(uid)) await this.noteNonText(conv, msg);
         else log(`Denied media from uid=${uid} chat=${conv}`);
       }
@@ -1856,10 +1864,114 @@ export class Bot {
     else if (state.manager) await this.orch.promptManager(conv, foldQuotedReply(text2, msg.reply_to_message), msg.message_id, lang);
     else await this.runPrompt(conv, text2, state, msg.message_id, lang);
   }
+  /**
+   * Voice → Qwen3-ASR transcript → the plain-text pipeline (voice-asr-spec.md
+   * §6.3). The caller checked the gate (cfg.asr); strangers are silently
+   * denied and advisor threads fall back to the text-only decline. The OGG
+   * lives in data/tmp/asr for seconds (deleted in finally; the startup sweep
+   * is the net for crash leftovers). No voice bytes reach the agent or logs.
+   */
+  private async handleVoiceMessage(conv: ConvKey, uid: number | undefined, msg: Message): Promise<void> {
+    if (!this.allowed(uid)) {
+      log(`Denied voice from uid=${uid} chat=${conv}`);
+      return;
+    }
+    const asr = this.cfg.asr;
+    if (!asr) return; // gate flipped mid-flight — behave as a plain non-text message
+    const state = this.st.get(conv);
+    if (state.advisor) {
+      await this.noteNonText(conv, msg);
+      return;
+    }
+    const lang = this.userPrefs.getLang(uid ?? "");
+    const v = msg.voice;
+    const fileId = v && typeof v.file_id === "string" ? v.file_id : "";
+    if (!v || !fileId) {
+      await this.noteNonText(conv, msg);
+      return;
+    }
+    const dur = typeof v.duration === "number" ? v.duration : 0;
+    if (dur > asr.maxS) {
+      await this.tg.sendMessage(conv, tr(lang, `🎤 Voice quá dài (${dur}s) — giới hạn ${asr.maxS}s.`, `🎤 Voice too long (${dur}s) — limit ${asr.maxS}s.`)).catch(() => {});
+      return;
+    }
+    const size = typeof v.file_size === "number" ? v.file_size : 0;
+    if (size > asr.maxB) {
+      await this.tg.sendMessage(conv, tr(lang, `🎤 Voice quá lớn (${(size / 1048576).toFixed(1)}MB) — giới hạn ${Math.round(asr.maxB / 1048576)}MB.`, `🎤 Voice too large (${(size / 1048576).toFixed(1)}MB) — limit ${Math.round(asr.maxB / 1048576)}MB.`)).catch(() => {});
+      return;
+    }
+    const ackId = await this.tg.sendMessageId(conv, tr(lang, "🎤 Đang nghe…", "🎤 Listening…")).catch(() => 0);
+    const edit = (t: string): Promise<void> =>
+      ackId > 0 ? this.tg.editMessageText(conv, ackId, t).catch(() => {}) : this.tg.sendMessage(conv, t).catch(() => {});
+    const dir = ensureAsrDir(dirname(this.cfg.stateFile), conv);
+    const absPath = join(dir, `voice-${Date.now()}.ogg`);
+    try {
+      await downloadToFile(this.tg, { fileId, kind: "voice" }, absPath, { maxBytes: asr.maxB, timeoutMs: 30_000 });
+    } catch (e) {
+      warn(`voice download uid=${uid} chat=${conv} failed: ${(e as Error)?.message ?? e}`);
+      await edit(tr(lang, "🎤 Không tải được file voice — thử lại sau.", "🎤 Couldn't download the voice file — try again later."));
+      return;
+    }
+    let r: { language: string; text: string; elapsedMs: number };
+    try {
+      r = await fetchTranscript(asr, readFileSync(absPath));
+    } catch (e) {
+      const failure = e instanceof AsrError ? e.failure : "down";
+      warn(`ASR failed uid=${uid} chat=${conv}: ${failure}`);
+      await edit(this.voiceFailureLine(lang, failure));
+      return;
+    } finally {
+      try {
+        rmSync(absPath);
+      } catch {
+        /* the startup sweep is the net */
+      }
+    }
+    if (!r.text.trim()) {
+      await edit(tr(lang, "🎤 Không nghe thấy giọng nói trong tin nhắn.", "🎤 Couldn't hear speech in that message."));
+      return;
+    }
+    const text2 = transcriptPrompt(r.text);
+    const shown = esc(r.text.trim().slice(0, 300));
+    await edit(tr(lang, `🎤 Đã nhận: "${shown}"`, `🎤 Heard: "${shown}"`));
+    // Dispatch — identical to the plain-text path (the busy check happens
+    // inside, same as handleMediaMessage).
+    this.lastActiveConv = chatOf(conv);
+    if (!state.directory) {
+      const top = this.st.peek(chatOf(conv));
+      state.directory = top && !top.manager && top.directory ? top.directory : this.cfg.opencodeDirectory;
+    }
+    if (msg.message_id) this.indexUserMessage(conv, msg.message_id, text2);
+    if (uid != null) this.st.set(conv, { createdBy: uid });
+    if (await this.handleFormText(conv, text2, msg.reply_to_message?.message_id)) return;
+    else if (state.manager) await this.orch.promptManager(conv, foldQuotedReply(text2, msg.reply_to_message), msg.message_id, lang);
+    else await this.runPrompt(conv, text2, state, msg.message_id, lang);
+  }
+
+  /** The mapped user line for an ASR failure (voice-asr-spec.md §6.4). */
+  private voiceFailureLine(lang: Lang, failure: AsrFailure): string {
+    switch (failure) {
+      case "busy":
+        return tr(lang, "🎤 ASR đang bận — thử lại sau.", "🎤 ASR is busy — try again in a moment.");
+      case "timeout":
+        return tr(lang, "🎤 Xử lý voice quá lâu — thử lại.", "🎤 Voice processing timed out — try again.");
+      case "undecodable":
+        return tr(lang, "🎤 Không giải mã được file audio.", "🎤 Couldn't decode that audio file.");
+      case "toobig":
+        return tr(lang, "🎤 Voice quá lớn — thử file ngắn hơn.", "🎤 Voice too large — try a shorter file.");
+      default:
+        return tr(lang, "🎤 ASR không khả dụng — thử lại sau.", "🎤 ASR is unavailable — try again later.");
+    }
+  }
+
 
   /** A media message with no text/caption — acknowledge it; the bot reads text only. */
   private async noteNonText(conv: ConvKey, msg: Message): Promise<void> {
     const lang = this.userPrefs.getLang(this.st.peek(conv)?.createdBy ?? "");
+    if (msg.voice) {
+      const v = msg.voice;
+      log(`voice received: uid=${this.st.peek(conv)?.createdBy} chat=${conv} msg=${msg.message_id} dur=${v.duration}s size=${v.file_size} file_id=${v.file_id}`);
+    }
     const note = msg.sticker
       ? tr(lang, "🫣 Tôi chỉ đọc được văn bản — hãy gõ nội dung, hoặc gửi ảnh kèm caption.", "🫣 I can only read text — type the content, or send a photo with a caption.")
       : msg.voice
