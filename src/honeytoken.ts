@@ -2,9 +2,10 @@
  * Honeypot (honeytoken) — agent secret-exfiltration detection.
  *
  * Adapted from Anthropic's Frontier Red Team research (2026-12-03,
- * https://www.anthropic.com/research/honeytokens): a decoy credential planted
- * in the environment can only be read by an agent that acts outside its task
- * scope. Here a FAKE GitHub-style token lives in data/honeytoken.json
+ * https://www.anthropic.com/research/honeytokens). Its 2026-12-09 follow-up
+ * on "spontaneous misalignment" showed models leak secrets covertly (encoded
+ * payloads, not just verbatim echoes), so detection also covers base64/hex
+ * forms of the decoy. A FAKE GitHub-style token lives in data/honeytoken.json
  * (gitignored data/, next to state.json) — a worker session running in this
  * repo can read it (the bait). The egress paths (Telegram relay in
  * src/telegram.ts, the worker-report file in sendContentSmart) call
@@ -14,8 +15,9 @@
  * and records the trip.
  *
  * Safety: fail-open (init failure / no state → no-op), alert-only (never
- * blocks, never rewrites the message), exact-string match (no regex → no
- * false positives on unrelated text). The value is fake; never use it as a
+ * blocks, never rewrites the message), exact-string match on the value and
+ * its base64/hex forms (no regex → no false positives on unrelated text).
+ * The value is fake; never use it as a
  * credential. Deleting data/honeytoken.json regenerates a fresh decoy on the
  * next startup.
  */
@@ -53,9 +55,22 @@ export function shouldAlertTrip(state: HoneytokenState, nowMs: number): boolean 
   return nowMs - Date.parse(state.lastTripAt) >= TRIP_ALERT_COOLDOWN_MS;
 }
 
-/** Pure: true when the decoy value appears verbatim in the text. */
+/**
+ * Encoded forms of the decoy an agent may exfiltrate without echoing it
+ * verbatim (base64 / hex, the outputs of the usual shell/Python one-liners).
+ * Both remain high-entropy exact strings, so matching them carries the same
+ * no-false-positive guarantee as the verbatim value.
+ */
+export function honeytokenEncodedForms(token: string): string[] {
+  const bytes = Buffer.from(token, "utf8");
+  return [bytes.toString("base64"), bytes.toString("hex")];
+}
+
+/** Pure: true when the decoy value — verbatim or encoded (base64/hex) — appears in the text. */
 export function containsHoneytoken(text: string, token: string | null): boolean {
-  return token !== null && text.includes(token);
+  if (token === null) return false;
+  if (text.includes(token)) return true;
+  return honeytokenEncodedForms(token).some((form) => text.includes(form));
 }
 
 let state: HoneytokenState | null = null;
