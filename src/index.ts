@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadDotEnv, loadConfig, watchStartupWarning } from "./config.js";
-import { sweepUploads, UPLOADS_MAX_TOTAL_BYTES } from "./uploads.js";
+import { sweepAsrDirs, sweepUploads, ASR_MAX_TOTAL_BYTES, UPLOADS_MAX_TOTAL_BYTES } from "./uploads.js";
 import { OpenCodeCtl } from "./opencode.js";
 import { Telegram } from "./telegram.js";
 import { StateManager } from "./state.js";
@@ -99,6 +99,12 @@ async function main(): Promise<void> {
     maxBytes: UPLOADS_MAX_TOTAL_BYTES,
   });
   log(`uploads sweep: deleted ${sweep.files} files (${(sweep.bytes / 1024 / 1024).toFixed(1)} MB)`);
+  // Voice scratch lives seconds; this is the net for crash leftovers.
+  const asrSweep = sweepAsrDirs(join(dirname(cfg.stateFile), "tmp", "asr"), Date.now(), {
+    ttlMs: 3_600_000, // 1h
+    maxBytes: ASR_MAX_TOTAL_BYTES,
+  });
+  log(`asr sweep: deleted ${asrSweep.files} file(s) (${(asrSweep.bytes / 1024 / 1024).toFixed(1)} MB)`);
   const bot = new Bot(tg, oc, st, cfg, me.id);
   bot.start(); // relay OpenCode question forms to Telegram
   // C1.2 self-check (docs/sdd/callback-registry.md): list every registered

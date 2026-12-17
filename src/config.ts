@@ -1,3 +1,4 @@
+import { parseAsrConfig } from "./asr.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -179,6 +180,12 @@ export interface Config {
   uploadMaxBytes: number;
   /** How long an uploaded file may live before the startup sweep removes it, days. */
   uploadTtlDays: number;
+  /**
+   * Voice → transcript via the loopback Qwen3-ASR sidecar (voice-asr-spec.md
+   * §6). null = OFF (OPENCODE_TG_ASR unset/empty): voice handling stays the
+   * text-only ack, byte-identical to pre-feature behaviour.
+   */
+  asr: { url: string; token: string; maxS: number; maxB: number } | null;
   /** /usage: percentage of the context window at/above which a session is flagged with a warning mark. */
   usageWarnPct: number;
   /** /usage: maximum number of per-session rows to render (the rest are counted, not listed). */
@@ -411,6 +418,9 @@ export function loadConfig(root: string): Config {
     // Per-file cap in MB (Bot API ceiling 20) → bytes; TTL in days.
     uploadMaxBytes: parseIntSetting("OPENCODE_TG_UPLOAD_MAX_MB", 20, 1) * 1024 * 1024,
     uploadTtlDays: parseIntSetting("OPENCODE_TG_UPLOAD_TTL_DAYS", 7, 1),
+    // Voice → transcript via the loopback Qwen3-ASR sidecar (voice-asr-spec.md).
+    // null = OFF: the voice path stays the text-only ack, byte-identical.
+    asr: parseAsrConfig(process.env),
     usageWarnPct: parseIntSetting("OPENCODE_TG_USAGE_WARN_PCT", 80, 1),
     usageMaxRows: parseIntSetting("OPENCODE_TG_USAGE_MAX_ROWS", 10, 1),
     usageActiveHours: parseIntSetting("OPENCODE_TG_USAGE_ACTIVE_HOURS", 24, 1),
