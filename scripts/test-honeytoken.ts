@@ -12,6 +12,7 @@ import {
   TRIP_ALERT_COOLDOWN_MS,
   _resetHoneytokenForTest,
   containsHoneytoken,
+  honeytokenEncodedForms,
   honeytokenTripped,
   initHoneytoken,
   newHoneytokenToken,
@@ -44,6 +45,20 @@ function check(name: string, cond: boolean, detail?: string): void {
   check("null token never trips", !containsHoneytoken(t, null));
 }
 
+// ── pure: covert (encoded) detection ─────────────────────────────────────────
+{
+  const t = `ghp_${"a1B2".repeat(9)}`; // ghp_ + 36 chars
+  const [b64, hex] = honeytokenEncodedForms(t);
+  check(
+    "encoded forms are base64/hex of the token",
+    Buffer.from(t, "utf8").toString("base64") === b64 && Buffer.from(t, "utf8").toString("hex") === hex,
+  );
+  check("base64-encoded value trips", containsHoneytoken(`enc=${b64}`, t));
+  check("hex-encoded value trips", containsHoneytoken(`enc=${hex}`, t));
+  const other = `ghp_${"z9Y8".repeat(9)}`;
+  check("another token's encodings do not trip", !honeytokenEncodedForms(other).some((f) => containsHoneytoken(f, t)));
+}
+
 // ── pure: alert cooldown ─────────────────────────────────────────────────────
 {
   const now = Date.parse("2026-12-06T12:00:00Z");
@@ -73,6 +88,11 @@ function check(name: string, cond: boolean, detail?: string): void {
     check("decoy in outbound text trips", honeytokenTripped(`token=${s1.token}`));
     check("owner alert fired once", alerts === 1, `alerts=${alerts}`);
     check("immediate re-trip is throttled", honeytokenTripped(`again ${s1.token}`) && alerts === 1, `alerts=${alerts}`);
+    check(
+      "encoded decoy trips (alert still throttled)",
+      honeytokenTripped(`enc=${Buffer.from(s1.token, "utf8").toString("base64")}`) && alerts === 1,
+      `alerts=${alerts}`,
+    );
     const persisted = JSON.parse(await readFile(file, "utf8")) as HoneytokenState;
     check("trip persisted (re-trip within cooldown not counted)", persisted.trips === 1 && persisted.lastTripAt !== null, JSON.stringify(persisted));
 

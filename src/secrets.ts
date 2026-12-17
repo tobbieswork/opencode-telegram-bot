@@ -91,3 +91,42 @@ export function resolveBotToken(env: Env): ResolvedToken {
       "(create a bot with @BotFather).",
   );
 }
+
+
+/**
+ * Env var names that hold secrets the bot loads from the environment at config
+ * time (src/config.ts). After loadConfig() their values live in the config
+ * object, but the originals remain in process.env — and every child process the
+ * bot starts (the OpenCode service it may auto-start, the agents it runs,
+ * sandboxed worker scripts) inherits them and can dump them with `printenv`.
+ * `scrubSecretEnv()` removes them from the environment after config load, so
+ * they are not inherited (same class of leak as the sandbox credential
+ * isolation shipped in Claude Code 2.1.341, 2026-12-09).
+ *
+ * The list is explicit, not pattern-based: every entry is a secret the bot
+ * reads into the config at loadConfig and never re-reads from the environment
+ * at runtime, so no child process needs it there.
+ */
+export function secretEnvKeys(): readonly string[] {
+  return [
+    "TELEGRAM_BOT_TOKEN",
+    // advisor token: read as ADVISOR_TOKEN when set, else MAC_ADVISOR_TOKEN
+    "ADVISOR_TOKEN",
+    "MAC_ADVISOR_TOKEN",
+    "OPENCODE_SERVICE_USER",
+    "OPENCODE_SERVICE_PASSWORD",
+    "OPENCODE_TG_DASHBOARD_CLIENT_SECRET",
+  ];
+}
+
+/** Remove the bot's secret env keys from `env`; returns the names that were present. */
+export function scrubSecretEnv(env: Record<string, string | undefined>): string[] {
+  const removed: string[] = [];
+  for (const key of secretEnvKeys()) {
+    if (key in env) {
+      delete env[key];
+      removed.push(key);
+    }
+  }
+  return removed;
+}

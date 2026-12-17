@@ -9,7 +9,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CREDENTIAL_NAME, resolveBotToken } from "../src/secrets.js";
+import { CREDENTIAL_NAME, resolveBotToken, secretEnvKeys, scrubSecretEnv } from "../src/secrets.js";
 
 let failures = 0;
 function check(name: string, cond: boolean, detail?: string): void {
@@ -87,6 +87,24 @@ try {
   check("token file readable by group/others -> warns with the path", looseRes.warnings.some((w) => /readable/i.test(w) && w.includes(loose)), looseRes.warnings.join("|"));
   check("warnings never contain a token", [all, fileEnv, looseRes].every((r) => r.warnings.every((w) => ![SECRET_A, SECRET_B, SECRET_C].some((s) => w.includes(s)))));
   check("tight file permissions -> no permission warning", !resolveBotToken({ TELEGRAM_BOT_TOKEN_FILE: tokFile }).warnings.some((w) => /readable/i.test(w)));
+
+  // ── env scrubbing: secrets must not be inherited by child processes ───────
+  check("secretEnvKeys includes the bot token", secretEnvKeys().includes("TELEGRAM_BOT_TOKEN"));
+  check("secretEnvKeys includes both advisor token forms", secretEnvKeys().includes("ADVISOR_TOKEN") && secretEnvKeys().includes("MAC_ADVISOR_TOKEN"));
+  check("secretEnvKeys includes the OpenCode service credentials", secretEnvKeys().includes("OPENCODE_SERVICE_USER") && secretEnvKeys().includes("OPENCODE_SERVICE_PASSWORD"));
+  check("secretEnvKeys includes the dashboard client secret", secretEnvKeys().includes("OPENCODE_TG_DASHBOARD_CLIENT_SECRET"));
+  const scrubEnv: Record<string, string | undefined> = {
+    TELEGRAM_BOT_TOKEN: SECRET_C,
+    MAC_ADVISOR_TOKEN: "advisor-token",
+    OPENCODE_SERVICE_PASSWORD: "service-password",
+    PATH: "/usr/bin",
+    HOME: "/home/x",
+  };
+  const removed = scrubSecretEnv(scrubEnv);
+  check("scrubSecretEnv removes every secret key", !("TELEGRAM_BOT_TOKEN" in scrubEnv) && !("MAC_ADVISOR_TOKEN" in scrubEnv) && !("OPENCODE_SERVICE_PASSWORD" in scrubEnv));
+  check("scrubSecretEnv keeps non-secret keys", scrubEnv.PATH === "/usr/bin" && scrubEnv.HOME === "/home/x");
+  check("scrubSecretEnv reports exactly the keys it removed", removed.includes("TELEGRAM_BOT_TOKEN") && removed.includes("MAC_ADVISOR_TOKEN") && removed.includes("OPENCODE_SERVICE_PASSWORD") && removed.length === 3);
+  check("scrubSecretEnv is idempotent on an already-scrubbed env", scrubSecretEnv(scrubEnv).length === 0);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

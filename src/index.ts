@@ -12,6 +12,7 @@ import { configureAudit } from "./audit.js";
 import { startOfficeServer, type OfficeServer, type OfficeWriteBridge, type OfficeTaskBridge } from "./office/server.js";
 import type { ConvKey } from "./conv.js";
 import { initHoneytoken } from "./honeytoken.js";
+import { scrubSecretEnv } from "./secrets.js";
 import net from "node:net";
 
 // This machine has no IPv6 route (IPv6 connect → ENETUNREACH). Node's
@@ -47,10 +48,12 @@ async function main(): Promise<void> {
   log("Starting OpenCode Telegram bot…");
   log(`Telegram token source: ${cfg.telegramTokenSource}`);
   for (const w of cfg.telegramTokenWarnings) warn(w);
-  // The token now lives in cfg. Drop it from the environment so the OpenCode
-  // service this process may auto-start (and the agents it runs) cannot read it
-  // with `printenv`. Must stay AFTER loadConfig and BEFORE any child is spawned.
-  delete process.env.TELEGRAM_BOT_TOKEN;
+  // The bot's secrets now live in cfg. Drop them from the environment so the
+  // OpenCode service this process may auto-start (and the agents it run) and
+  // sandboxed worker scripts cannot read them with `printenv`. Must stay AFTER
+  // loadConfig and BEFORE any child is spawned.
+  const scrubbedSecrets = scrubSecretEnv(process.env);
+  if (scrubbedSecrets.length) log(`scrubbed ${scrubbedSecrets.length} secret env var(s): ${scrubbedSecrets.join(", ")}`);
 
   // Connect to OpenCode first — fail fast if the service is unreachable.
   const oc = new OpenCodeCtl();

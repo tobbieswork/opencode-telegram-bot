@@ -30,6 +30,7 @@ import {
 } from "./uploads.js";
 import { richMarkdownChunks } from "./rich.js";
 import { redactSecrets } from "./redact.js";
+import { markBidiControls } from "./bidi.js";
 import { honeytokenTripped, onHoneytokenTrip } from "./honeytoken.js";
 import { extractTrailingChoices, extractOptionsMarker, choiceCallback, choiceKeyboard, registry } from "./choices.js";
 import { scheduleForRegistration, reminderBudgetExhausted, nextScheduleAfterReminder, clampTimerDelay, stalePromptIds } from "./reminders.js";
@@ -1455,7 +1456,7 @@ export class Bot {
     let sent = false;
     try {
       honeytokenTripped(content);
-      await writeFile(file, redactSecrets(content), "utf8");
+      await writeFile(file, markBidiControls(redactSecrets(content)), "utf8");
       await this.tg.sendDocument(conv, file, this.reportCaption(content, title));
       sent = true;
     } catch (e) {
@@ -2207,7 +2208,7 @@ export class Bot {
     //    full text still goes to promptManager. UTF-16 slice (cheap); a
     //    multi-code-unit char straddling unit 500 may be split, a cosmetic edge
     //    in a redacted preview. Plain text: the task content is never HTML.
-    const echo = tr(lang, "🏢 Từ văn phòng: ", "🏢 From the office: ") + redactSecrets(text.slice(0, 500));
+    const echo = tr(lang, "🏢 Từ văn phòng: ", "🏢 From the office: ") + markBidiControls(redactSecrets(text.slice(0, 500)));
     const echoMessageId = await this.tg.sendMessageId(conv, echo, { parse_mode: undefined, disable_notification: true });
     // 2. The SAME entry point a typed message uses.
     if (this.orch.isManagerBusy(conv)) {

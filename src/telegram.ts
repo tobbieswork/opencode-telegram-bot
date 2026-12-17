@@ -7,6 +7,7 @@ import { Agent } from "undici";
 import { log, warn, error } from "./logger.js";
 import { ConvKey, parseConv } from "./conv.js";
 import { redactSecrets } from "./redact.js";
+import { markBidiControls } from "./bidi.js";
 import { honeytokenTripped } from "./honeytoken.js";
 import {
   DnsHealConfig,
@@ -28,10 +29,11 @@ import {
   recoverySummary,
 } from "./dns-heal.js";
 
-/** Egress guard: honeypot trip check (alert-only) then deterministic redaction. */
+/** Egress guard: honeypot trip check (alert-only), deterministic redaction,
+ * then visible marking of hidden bidi controls (src/bidi.ts). */
 function guardOutbound(text: string): string {
   honeytokenTripped(text);
-  return redactSecrets(text);
+  return markBidiControls(redactSecrets(text));
 }
 
 export type Message = {
