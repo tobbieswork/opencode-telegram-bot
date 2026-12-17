@@ -92,6 +92,12 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   // (awk fields, shell variables) are the accepted false positive — rephrase.
   check("'$SHELL -c id' → false (command word via $VAR)", validateExec("$SHELL -c id") === false);
   check("${SHELL} brace form → false", validateExec("${SHELL} -c id") === false);
+  // F6 (2026-12-18, live e2e): sh strips a backslash before name resolution —
+  // cu\rl executed a real curl download, gi\t push a real git push, past the
+  // token scan. Every backslash is now a metacharacter.
+  check("backslash-escaped blocked name → false", validateExec("cu\\rl -s x") === false);
+  check("backslash-escaped git subcommand → false", validateExec("gi\\t push origin main") === false);
+  check("backslash in data arg → false (accepted FP)", validateExec("echo a\\b") === false);
   check("'echo $HOME' → false (bare $VAR, even a harmless read)", validateExec("echo $HOME") === false);
   check("'awk {print $1}' → false (legit $ use — accepted FP)", validateExec("awk '{print $1}' f") === false);
   check("empty command → false", validateExec("") === false);

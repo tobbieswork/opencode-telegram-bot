@@ -148,7 +148,7 @@ export function commandExecutable(cmd: string): string {
  * expanded non-interactively, and `$(...)`/backticks — and, since F3
  * (2026-12-15), every other `$` form, since a bare `$VAR` can resolve as
  * the COMMAND WORD itself (`$SHELL -c id`, verified live e2e) — are
- * rejected by the metacharacter check. A token scan therefore catches every
+ * rejected by the metacharacter check — as is a backslash (F6: `cu\\rl`\n * would execute `curl`). A token scan therefore catches every
  * wrapper of a LITERALLY spelled blocked name, known or unknown.
  *
  * Accepted false positives (same documented trade-off as isGitPush):
@@ -224,6 +224,13 @@ export function isGitPush(cmd: string): boolean {
  * F4 (2026-12-17): network egress binaries (curl, ssh, nc, ...) joined the
  * blocklist and unquoted `~` home references are rejected — together they
  * close the read-then-exfiltrate chain (see isHomeRef, BLOCKED_EXECUTABLES).
+ *
+ * F6 (2026-12-18, live e2e): a BACKSLASH escapes the next character in sh,
+ * so a blocked NAME can be spelled without ever appearing literally —
+ * `cu\rl` executed a real network download and `gi\t push` ran a real
+ * git push, both past the token scan. Every `\` is now rejected; accepted
+ * trade-off: backslash in literal data (rare on Linux) is rejected too —
+ * rephrase.
  */
 /**
  * True when the command carries an UNQUOTED home reference: a token that
@@ -290,7 +297,7 @@ export function isOutsideWorktreeArg(cmd: string, worktree: string): boolean {
 
 export function validateExec(cmd: string): boolean {
   if (typeof cmd !== "string" || cmd.length === 0) return false;
-  if (/[;|&<>`$\n\r]/.test(cmd)) return false;
+  if (/[;|&<>`$\n\r\\]/.test(cmd)) return false;
   if (isBlockedExecutable(cmd)) return false;
   if (isGitPush(cmd)) return false;
   if (isHomeRef(cmd)) return false;

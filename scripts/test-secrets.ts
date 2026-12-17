@@ -91,6 +91,7 @@ try {
   // ── env scrubbing: secrets must not be inherited by child processes ───────
   check("secretEnvKeys includes the bot token", secretEnvKeys().includes("TELEGRAM_BOT_TOKEN"));
   check("secretEnvKeys includes both advisor token forms", secretEnvKeys().includes("ADVISOR_TOKEN") && secretEnvKeys().includes("MAC_ADVISOR_TOKEN"));
+  check("secretEnvKeys includes the ASR sidecar token", secretEnvKeys().includes("OPENCODE_TG_ASR_TOKEN"));
   check("secretEnvKeys includes the OpenCode service credentials", secretEnvKeys().includes("OPENCODE_SERVICE_USER") && secretEnvKeys().includes("OPENCODE_SERVICE_PASSWORD"));
   check("secretEnvKeys includes the dashboard client secret", secretEnvKeys().includes("OPENCODE_TG_DASHBOARD_CLIENT_SECRET"));
   const scrubEnv: Record<string, string | undefined> = {
