@@ -103,6 +103,28 @@ const BLOCKED_EXECUTABLES: ReadonlySet<string> = new Set([
   "rsync",
   "telnet",
   "ftp",
+  // behavior-read + service-control + missed egress (F7, 2026-12-18, review of
+  // PR #437, verified live e2e): binaries that read or control OUTSIDE the
+  // worktree WITHOUT taking a path argument F5 could check — journalctl
+  // (the bot's own journal = user conversations), crontab, systemctl /
+  // systemd-run (the bot's own service!), dbus-send / busctl (system D-Bus),
+  // dig / nslookup / whois / host / mtr / traceroute (DNS egress F4 missed),
+  // sudo (privilege escalation), dd (of=/outside is an ATTACHED value F5
+  // does not path-check). Legit workers need none of these.
+  "journalctl",
+  "crontab",
+  "systemctl",
+  "systemd-run",
+  "dbus-send",
+  "busctl",
+  "dig",
+  "nslookup",
+  "whois",
+  "host",
+  "mtr",
+  "traceroute",
+  "sudo",
+  "dd",
   "lftp",
   "socat",
   "msmtp",

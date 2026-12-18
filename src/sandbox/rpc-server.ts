@@ -110,7 +110,7 @@ function runTool(tool: string, params: Record<string, unknown>, work: string): u
     }
     case "exec": {
       const cmd = strParam(params, "cmd");
-      if (!validateExec(cmd)) return jsonError(`exec command rejected (single plain command only: no shell metacharacters (; | & < > \` $ \ — every $ form, even a bare $VAR, and no backslash escapes — cu\\rl would run curl); no blocked binary name anywhere in the command, even as an argument — interpreters, shells, package managers AND network egress tools (curl, wget, nc, ssh, scp, rsync, ...); git push is banned, direct or wrapped; no ~ home references): ${cmd}`);
+      if (!validateExec(cmd)) return jsonError(`exec command rejected (single plain command only: no shell metacharacters (; | & < > \` $ \ — every $ form, even a bare $VAR, and no backslash escapes — cu\\rl would run curl); no blocked binary name anywhere in the command, even as an argument — interpreters, shells, package managers AND network egress tools (curl, wget, nc, ssh, scp, rsync, dig, ...) plus journal control binaries (journalctl, systemctl, crontab, dd, ...); git push is banned, direct or wrapped; no ~ home references): ${cmd}`);
       if (isOutsideWorktreeArg(cmd, work)) return jsonError(`exec command rejected (path argument outside the worktree — F5: every non-flag argument must resolve inside the worktree; rephrase relative to the worktree root or with a worktree-absolute path): ${cmd}`);
       let cwd: string;
       if (typeof params.cwd === "string" && params.cwd.length > 0) {

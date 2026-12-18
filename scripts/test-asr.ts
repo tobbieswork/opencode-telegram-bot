@@ -22,6 +22,10 @@ function check(name: string, cond: boolean, detail?: string): void {
   check("empty → null (OFF)", parseAsrConfig({ OPENCODE_TG_ASR: "   " }) === null);
   check("garbage URL → null (OFF)", parseAsrConfig({ OPENCODE_TG_ASR: "not a url" }) === null);
   check("non-http scheme → null (OFF)", parseAsrConfig({ OPENCODE_TG_ASR: "ftp://127.0.0.1:43101" }) === null);
+  check("non-loopback host → null (voice bytes never leave the box)", parseAsrConfig({ OPENCODE_TG_ASR: "http://10.0.0.5:43101" }) === null);
+  check("remote hostname → null", parseAsrConfig({ OPENCODE_TG_ASR: "https://asr.example.com" }) === null);
+  const cLoop = parseAsrConfig({ OPENCODE_TG_ASR: "http://localhost:43101" });
+  check("localhost → allowed", cLoop !== null && cLoop.url === "http://localhost:43101");
   const c = parseAsrConfig({ OPENCODE_TG_ASR: "http://127.0.0.1:43101/", OPENCODE_TG_ASR_TOKEN: "tok" });
   check("valid → config", c !== null);
   check("trailing slash stripped", c?.url === "http://127.0.0.1:43101");

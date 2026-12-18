@@ -1878,7 +1878,7 @@ export class Bot {
     }
     const asr = this.cfg.asr;
     if (!asr) return; // gate flipped mid-flight — behave as a plain non-text message
-    const state = this.st.get(conv);
+    let state = this.st.get(conv);
     if (state.advisor) {
       await this.noteNonText(conv, msg);
       return;
@@ -1935,7 +1935,10 @@ export class Bot {
     const shown = esc(r.text.trim().slice(0, 300));
     await edit(tr(lang, `🎤 Đã nhận: "${shown}"`, `🎤 Heard: "${shown}"`));
     // Dispatch — identical to the plain-text path (the busy check happens
-    // inside, same as handleMediaMessage).
+    // inside, same as handleMediaMessage). Re-read the state: download +
+    // inference can take up to ~3min, and a /clear in that window would
+    // otherwise dispatch against the outlived object (review of PR #436).
+    state = this.st.get(conv);
     this.lastActiveConv = chatOf(conv);
     if (!state.directory) {
       const top = this.st.peek(chatOf(conv));
