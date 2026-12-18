@@ -98,6 +98,15 @@ fs.symlinkSync(path.join(outside, "secret.txt"), path.join(wt, "escape-link")); 
   check("backslash-escaped blocked name → false", validateExec("cu\\rl -s x") === false);
   check("backslash-escaped git subcommand → false", validateExec("gi\\t push origin main") === false);
   check("backslash in data arg → false (accepted FP)", validateExec("echo a\\b") === false);
+  // F7 (2026-12-18, live e2e): behavior-read / service-control / missed-egress
+  // binaries that need no path argument — F5's arg check cannot see them.
+  check("journalctl → false (reads bot journal)", validateExec("journalctl --user -n 100") === false);
+  check("crontab -l → false", validateExec("crontab -l") === false);
+  check("systemctl → false (bot service control)", validateExec("systemctl --user status opencode-bot") === false);
+  check("dig → false (DNS egress)", validateExec("dig +short example.com") === false);
+  check("dd → false (of= attached write-outside)", validateExec("dd if=x of=/tmp/y") === false);
+  check("sudo → false", validateExec("sudo -n true") === false);
+  check("host rephrase still allowed", validateExec("grep -rn 'hos[t]' src/") === true);
   check("'echo $HOME' → false (bare $VAR, even a harmless read)", validateExec("echo $HOME") === false);
   check("'awk {print $1}' → false (legit $ use — accepted FP)", validateExec("awk '{print $1}' f") === false);
   check("empty command → false", validateExec("") === false);

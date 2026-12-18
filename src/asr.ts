@@ -44,6 +44,11 @@ export function parseAsrConfig(env: NodeJS.ProcessEnv): AsrConfig | null {
     return null;
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  // Loopback-only is a trust boundary, not a convenience: the sidecar binds
+  // 127.0.0.1 and REFUSES other hosts; the caller must not be able to point
+  // raw voice bytes at anything else via a misconfigured env (review of
+  // PR #436, warning 2).
+  if (!["127.0.0.1", "::1", "localhost"].includes(u.hostname)) return null;
   return {
     url: raw.replace(/\/+$/, ""),
     token: (env.OPENCODE_TG_ASR_TOKEN ?? "").trim(),

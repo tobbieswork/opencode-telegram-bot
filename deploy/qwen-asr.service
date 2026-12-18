@@ -12,7 +12,7 @@ Environment=HF_HOME=%h/.local/share/opencode-asr/hf
 Environment=ASR_HOST=127.0.0.1
 Environment=ASR_PORT=43101
 Environment=ASR_MODEL=Qwen/Qwen3-ASR-0.6B
-EnvironmentFile=%h/.local/state/opencode-asr.env
+EnvironmentFile=-%h/.local/state/opencode-asr.env
 
 [Install]
 WantedBy=default.target
