@@ -7,13 +7,19 @@
  */
 import { execFile } from "node:child_process";
 import { readFileSync, type Dirent } from "node:fs";
-import { lstat, readdir, statfs } from "node:fs/promises";
+import { lstat, readFile, readdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import type { Probe } from "./health.js";
 
 export interface HealthSources {
   /** Cheap read of the OpenCode server; throws when unreachable. */
   opencode: () => Promise<{ version?: string }>;
+  /**
+   * ClickFix "agent-as-payload" detection (Microsoft 2026-12-08 / CSA 2026-12-11):
+   * running opencode processes and whether any carries a campaign marker
+   * (--auto / OPENCODE_CONFIG). See opencodeLaunchFacts().
+   */
+  opencodeLaunch: { facts: () => Promise<OpencodeLaunchFacts> };
   /** `enabled` = a Manager chat exists; `check` asks OpenCode whether tg-bridge is connected. */
   bridge: { enabled: boolean; check: () => Promise<{ ok: boolean; detail?: string }> };
   /** lastTickAt = epoch ms of the latest tick pass (0 = none yet). */
@@ -55,6 +61,65 @@ export interface DiskFacts {
   smart: string | null;
 }
 
+/**
+ * ClickFix "agent-as-payload" detection facts (Microsoft Threat Intelligence
+ * 2026-12-08, CSA research note 2026-12-11): the campaign launches a legitimate
+ * OpenCode binary with auto-approval (`--auto`) and/or an attacker-controlled
+ * config (`OPENCODE_CONFIG`). On this host the legitimate service is
+ * `opencode serve --service` with neither marker, so an opencode process
+ * carrying one is a high-priority detection signal, not a configuration variant.
+ */
+export interface OpencodeProcFacts {
+  pid: number;
+  /** `--auto` present in argv (auto-approval flag). */
+  auto: boolean;
+  /** `OPENCODE_CONFIG` set in the environment (attacker config override). */
+  configOverride: boolean;
+}
+
+export interface OpencodeLaunchFacts {
+  /** Every running opencode process (empty when none, e.g. service down). */
+  procs: OpencodeProcFacts[];
+}
+
+/**
+ * Scan `procRoot` (default /proc) for running `opencode` processes and test
+ * each for the two campaign markers. Read-only and best-effort: a process that
+ * exits mid-scan or has an unreadable environ simply contributes no markers.
+ */
+export async function opencodeLaunchFacts(procRoot = "/proc"): Promise<OpencodeLaunchFacts> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(procRoot, { withFileTypes: true });
+  } catch {
+    return { procs: [] };
+  }
+  const procs: OpencodeProcFacts[] = [];
+  for (const e of entries) {
+    if (!/^\d+$/.test(e.name)) continue;
+    const pid = Number(e.name);
+    let cmdline = "";
+    try {
+      cmdline = await readFile(join(procRoot, e.name, "cmdline"), "utf8");
+    } catch {
+      continue; // exited between readdir and read
+    }
+    const argv = cmdline.split("\0").filter((t) => t.length > 0);
+    const base = (argv[0] ?? "").split("/").pop() ?? "";
+    if (base !== "opencode") continue;
+    const auto = argv.includes("--auto");
+    let env = "";
+    try {
+      env = await readFile(join(procRoot, e.name, "environ"), "utf8");
+    } catch {
+      env = "";
+    }
+    const configOverride = env.split("\0").some((v) => v.startsWith("OPENCODE_CONFIG="));
+    procs.push({ pid, auto, configOverride });
+  }
+  return { procs };
+}
+
 /** A tick-driven subsystem is "stale" after missing this many of its own intervals. */
 const MISSED_INTERVALS = 3;
 /** The uptime monitor checks every 6h; allow one missed pass plus slack. */
@@ -72,6 +137,30 @@ export function buildProbes(src: HealthSources, now: () => number): Probe[] {
         } catch (e) {
           return { ok: false, detail: e instanceof Error ? e.message : String(e) };
         }
+      },
+    },
+    {
+      id: "opencode-launch",
+      enabled: true,
+      check: async () => {
+        let f: OpencodeLaunchFacts;
+        try {
+          f = await src.opencodeLaunch.facts();
+        } catch (e) {
+          return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+        }
+        if (f.procs.length === 0) return { ok: true, detail: "no opencode process" };
+        const flagged = f.procs.filter((p) => p.auto || p.configOverride);
+        if (flagged.length > 0) {
+          const parts = flagged.map((p) => {
+            const marks: string[] = [];
+            if (p.auto) marks.push("--auto");
+            if (p.configOverride) marks.push("OPENCODE_CONFIG");
+            return `pid ${p.pid} (${marks.join(" + ")})`;
+          });
+          return { ok: false, detail: `ClickFix marker: ${parts.join(", ")}` };
+        }
+        return { ok: true, detail: `${f.procs.length} proc(s), clean launch` };
       },
     },
     { id: "mcp-bridge", enabled: src.bridge.enabled, check: () => src.bridge.check() },

@@ -83,7 +83,7 @@ import { DirItem, isUnderRoot, listDirs, parentWithin, shortPath } from "./fsbro
 import { log, warn, error } from "./logger.js";
 import { audit } from "./audit.js";
 import { advisorHealth } from "./advisor/advisor-client.js";
-import { buildProbes, dirSize, diskDevice, freeSpace, smartHealth, type HealthSources } from "./health-probes.js";
+import { buildProbes, dirSize, diskDevice, freeSpace, opencodeLaunchFacts, smartHealth, type HealthSources } from "./health-probes.js";
 import { bypassesResolved } from "./dns-heal.js";
 import { collectHealth, type HealthLine } from "./health.js";
 import { DashboardServer, type DashboardHealth, type DashboardSpec, type DashboardState, type DashboardWorker } from "./dashboard.js";
@@ -893,6 +893,7 @@ export class Bot {
         const info = await this.oc.serverInfo();
         return { version: info?.version };
       },
+      opencodeLaunch: { facts: () => opencodeLaunchFacts() },
       bridge: { enabled: this.orch.hasManager(), check: () => this.orch.bridgeHealth() },
       scheduler: { enabled: !!this.scheduler, lastTickAt: this.scheduler?.lastTickAt ?? 0, tickMs: this.scheduler?.intervalMs ?? 30_000 },
       prWatch: { enabled: this.cfg.prWatch && !!this.cfg.prWatchRepo, intervalMs: this.cfg.prWatchIntervalMs, lastOkAt: this.prWatchLastOkAt, lastError: this.prWatchLastError },

@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectHealth, formatHealth, type Probe } from "../src/health.js";
-import { buildProbes, dirSize, diskDevice, fmtBytes, freeSpace, smartHealth, type HealthSources } from "../src/health-probes.js";
+import { buildProbes, dirSize, diskDevice, fmtBytes, freeSpace, opencodeLaunchFacts, smartHealth, type HealthSources } from "../src/health-probes.js";
 
 let failures = 0;
 function check(name: string, cond: boolean, detail?: string): void {
@@ -65,6 +65,7 @@ async function main(): Promise<void> {
   {
     const base = (): HealthSources => ({
       opencode: async () => ({ version: "1.2.3" }),
+      opencodeLaunch: { facts: async () => ({ procs: [{ pid: 4242, auto: false, configOverride: false }] }) },
       bridge: { enabled: true, check: async () => ({ ok: true }) },
       scheduler: { enabled: true, lastTickAt: NOW - 20_000, tickMs: 30_000 },
       prWatch: { enabled: true, intervalMs: 5 * MIN, lastOkAt: NOW - 2 * MIN },
@@ -82,11 +83,21 @@ async function main(): Promise<void> {
       return collectHealth(buildProbes(s, () => NOW), NOW);
     };
     const happy = await run(() => {});
-    check("probes cover every subsystem in order", happy.map((l) => l.id).join() === "opencode,mcp-bridge,scheduler,pr-watch,advisor,uptime,dns-heal,disk", happy.map((l) => l.id).join());
+    check("probes cover every subsystem in order", happy.map((l) => l.id).join() === "opencode,opencode-launch,mcp-bridge,scheduler,pr-watch,advisor,uptime,dns-heal,disk", happy.map((l) => l.id).join());
     check("all-healthy sources -> every line ok", happy.every((l) => l.status === "ok"), JSON.stringify(happy));
     check("opencode shows its version", byId(happy, "opencode").detail === "v1.2.3");
 
     check("opencode unreachable -> fail with the reason", byId(await run((s) => { s.opencode = async () => { throw new Error("ECONNREFUSED"); }; }), "opencode").detail === "ECONNREFUSED");
+
+    check("opencode-launch clean -> ok with the proc count", byId(happy, "opencode-launch").status === "ok" && /1 proc\(s\), clean launch/.test(byId(happy, "opencode-launch").detail), byId(happy, "opencode-launch").detail);
+    check("opencode-launch no process (service down) -> ok", byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [] }); }), "opencode-launch").status === "ok");
+    const laAuto = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 7, auto: true, configOverride: false }] }); }), "opencode-launch");
+    check("opencode-launch --auto -> fail naming the pid", laAuto.status === "fail" && /--auto/.test(laAuto.detail) && /pid 7/.test(laAuto.detail), laAuto.detail);
+    const laCfg = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 8, auto: false, configOverride: true }, { pid: 9, auto: false, configOverride: false }] }); }), "opencode-launch");
+    check("opencode-launch OPENCODE_CONFIG -> fail, only the marked pid", laCfg.status === "fail" && /OPENCODE_CONFIG/.test(laCfg.detail) && /pid 8/.test(laCfg.detail) && !/pid 9/.test(laCfg.detail), laCfg.detail);
+    const laBoth = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 10, auto: true, configOverride: true }] }); }), "opencode-launch");
+    check("opencode-launch both markers -> both named", laBoth.status === "fail" && /--auto/.test(laBoth.detail) && /OPENCODE_CONFIG/.test(laBoth.detail), laBoth.detail);
+    check("opencode-launch facts throwing -> fail with the message", byId(await run((s) => { s.opencodeLaunch.facts = async () => { throw new Error("EPERM: proc scan"); }; }), "opencode-launch").detail === "EPERM: proc scan");
     check("bridge reporting trouble -> fail", byId(await run((s) => { s.bridge.check = async () => ({ ok: false, detail: "tg-bridge failed" }); }), "mcp-bridge").status === "fail");
     check("bridge with no Manager chat -> off", byId(await run((s) => { s.bridge.enabled = false; }), "mcp-bridge").status === "off");
 
@@ -154,6 +165,36 @@ check("dns-heal fallback active -> detail mentions fallback", /fallback DNS acti
   }
 
   // ── rendering (R2.1, R2.5) ───────────────────────────────────────────────
+  // ── opencode-launch scan (src/health-probes.ts) ─────────────────────────
+  {
+    const fake = mkdtempSync(join(tmpdir(), "fakeproc-"));
+    const makeProc = (pid: number, argv: string[], env?: string[]) => {
+      const d = join(fake, String(pid));
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "cmdline"), argv.join("\0") + "\0");
+      if (env) writeFileSync(join(d, "environ"), env.join("\0") + "\0");
+    };
+    makeProc(100, ["/abs/bin/opencode", "serve", "--service"], ["PATH=/usr/bin", "HOME=/home/u"]);
+    makeProc(200, ["opencode", "run"], ["OPENCODE_CONFIG=/etc/attacker.json"]);
+    makeProc(300, ["opencode", "serve", "--auto"], ["PATH=/usr/bin"]);
+    makeProc(400, ["node", "x.js"], ["OPENCODE_CONFIG=/x"]); // not opencode -> ignored
+    makeProc(500, ["opencode-pty", "daemon"]); // wrong binary name -> ignored
+    makeProc(600, ["opencode", "run"]); // opencode, no environ -> no markers, no throw
+    writeFileSync(join(fake, "notnum"), "junk");
+    const facts = await opencodeLaunchFacts(fake);
+    check("scan finds only opencode processes", facts.procs.map((p) => p.pid).join() === "100,200,300,600", facts.procs.map((p) => p.pid).join());
+    const p100 = facts.procs.find((p) => p.pid === 100)!;
+    check("legit serve --service carries no markers", p100.auto === false && p100.configOverride === false);
+    const p200 = facts.procs.find((p) => p.pid === 200)!;
+    check("OPENCODE_CONFIG env is detected", p200.configOverride === true && p200.auto === false);
+    const p300 = facts.procs.find((p) => p.pid === 300)!;
+    check("--auto in argv is detected", p300.auto === true && p300.configOverride === false);
+    const p600 = facts.procs.find((p) => p.pid === 600)!;
+    check("missing environ -> no markers, no throw", p600.auto === false && p600.configOverride === false);
+    rmSync(fake, { recursive: true, force: true });
+    check("scan of missing root -> empty (no throw)", (await opencodeLaunchFacts(join(fake, "gone"))).procs.length === 0);
+  }
+
   const all = await collectHealth(
     [...probes, { id: "pr-watch", enabled: false, check: () => ({ ok: true }) }, { id: "esc", enabled: true, check: () => ({ ok: false, detail: "<b>&" }) }],
     NOW,
