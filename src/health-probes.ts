@@ -75,6 +75,12 @@ export interface OpencodeProcFacts {
   auto: boolean;
   /** `OPENCODE_CONFIG` set in the environment (attacker config override). */
   configOverride: boolean;
+  /**
+   * environ was unreadable (EACCES/EPERM — process under a different user):
+   * markers are UNVERIFIED, not absent. The probe must not show such a
+   * process as clean.
+   */
+  envUnreadable: boolean;
 }
 
 export interface OpencodeLaunchFacts {
@@ -84,8 +90,13 @@ export interface OpencodeLaunchFacts {
 
 /**
  * Scan `procRoot` (default /proc) for running `opencode` processes and test
- * each for the two campaign markers. Read-only and best-effort: a process that
- * exits mid-scan or has an unreadable environ simply contributes no markers.
+ * each for the two campaign markers. Read-only and best-effort: a process
+ * that exits mid-scan is dropped. A process whose environ is unreadable
+ * (EACCES/EPERM — it runs under a different user) is reported with
+ * `envUnreadable`, because reporting it clean would make the probe
+ * silently deaf exactly when a cross-user payload could be hiding.
+ * Known limit: only the literal `--auto` token matches; value forms
+ * (`--auto=true`) or renamed flags/binaries are out of campaign scope.
  */
 export async function opencodeLaunchFacts(procRoot = "/proc"): Promise<OpencodeLaunchFacts> {
   let entries: Dirent[];
@@ -109,13 +120,17 @@ export async function opencodeLaunchFacts(procRoot = "/proc"): Promise<OpencodeL
     if (base !== "opencode") continue;
     const auto = argv.includes("--auto");
     let env = "";
+    let envUnreadable = false;
     try {
       env = await readFile(join(procRoot, e.name, "environ"), "utf8");
-    } catch {
-      env = "";
+    } catch (err) {
+      const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
+      if (code === "ESRCH") continue; // exited mid-scan
+      if (code === "EACCES" || code === "EPERM") envUnreadable = true;
+      // other errors (ENOENT on a proc that is vanishing, …): best-effort clean
     }
     const configOverride = env.split("\0").some((v) => v.startsWith("OPENCODE_CONFIG="));
-    procs.push({ pid, auto, configOverride });
+    procs.push({ pid, auto, configOverride, envUnreadable });
   }
   return { procs };
 }
@@ -159,6 +174,16 @@ export function buildProbes(src: HealthSources, now: () => number): Probe[] {
             return `pid ${p.pid} (${marks.join(" + ")})`;
           });
           return { ok: false, detail: `ClickFix marker: ${parts.join(", ")}` };
+        }
+        // A process we cannot read the environ of is NOT "clean" — it is
+        // unverified. Reporting it clean would make the probe silently deaf
+        // to exactly the cross-user payload case it exists to catch.
+        const unverifiable = f.procs.filter((p) => p.envUnreadable);
+        if (unverifiable.length > 0) {
+          return {
+            ok: false,
+            detail: `environ unreadable (pid ${unverifiable.map((p) => p.pid).join(", ")}): markers unverifiable — process under a different user?`,
+          };
         }
         return { ok: true, detail: `${f.procs.length} proc(s), clean launch` };
       },
