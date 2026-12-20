@@ -293,15 +293,6 @@ export const bsCallback = defineCallback<{ op: string; arg?: string }>({
  */
 export const wwCb = oneArg("ww");
 
-/** True when an error is a network-level "Transport: fetch failed" blip. */
-function isTransportError(e: any): boolean {
-  if (!e) return false;
-  if (e.reason === "Transport" || e.cause?.reason === "Transport") return true;
-  const msg = `${e.cause?.message ?? ""} ${e.message ?? ""}`;
-  return /fetch failed|ECONNRESET|ECONNREFUSED|EPIPE|EPROTO|ETIMEDOUT|EAI_AGAIN|socket hang up|network .*unreachable|UND_ERR_[A-Z]+/i.test(
-    msg,
-  );
-}
 /** A single visible field of a question form, as we relay it to Telegram. */
 interface QField {
   key: string;
