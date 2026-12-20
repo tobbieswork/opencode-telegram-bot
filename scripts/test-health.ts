@@ -4,7 +4,7 @@
  *
  * Run:  npx tsx scripts/test-health.ts
  */
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectHealth, formatHealth, type Probe } from "../src/health.js";
@@ -65,7 +65,7 @@ async function main(): Promise<void> {
   {
     const base = (): HealthSources => ({
       opencode: async () => ({ version: "1.2.3" }),
-      opencodeLaunch: { facts: async () => ({ procs: [{ pid: 4242, auto: false, configOverride: false }] }) },
+      opencodeLaunch: { facts: async () => ({ procs: [{ pid: 4242, auto: false, configOverride: false, envUnreadable: false }] }) },
       bridge: { enabled: true, check: async () => ({ ok: true }) },
       scheduler: { enabled: true, lastTickAt: NOW - 20_000, tickMs: 30_000 },
       prWatch: { enabled: true, intervalMs: 5 * MIN, lastOkAt: NOW - 2 * MIN },
@@ -91,12 +91,14 @@ async function main(): Promise<void> {
 
     check("opencode-launch clean -> ok with the proc count", byId(happy, "opencode-launch").status === "ok" && /1 proc\(s\), clean launch/.test(byId(happy, "opencode-launch").detail), byId(happy, "opencode-launch").detail);
     check("opencode-launch no process (service down) -> ok", byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [] }); }), "opencode-launch").status === "ok");
-    const laAuto = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 7, auto: true, configOverride: false }] }); }), "opencode-launch");
+    const laAuto = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 7, auto: true, configOverride: false, envUnreadable: false }] }); }), "opencode-launch");
     check("opencode-launch --auto -> fail naming the pid", laAuto.status === "fail" && /--auto/.test(laAuto.detail) && /pid 7/.test(laAuto.detail), laAuto.detail);
-    const laCfg = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 8, auto: false, configOverride: true }, { pid: 9, auto: false, configOverride: false }] }); }), "opencode-launch");
+    const laCfg = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 8, auto: false, configOverride: true, envUnreadable: false }, { pid: 9, auto: false, configOverride: false, envUnreadable: false }] }); }), "opencode-launch");
     check("opencode-launch OPENCODE_CONFIG -> fail, only the marked pid", laCfg.status === "fail" && /OPENCODE_CONFIG/.test(laCfg.detail) && /pid 8/.test(laCfg.detail) && !/pid 9/.test(laCfg.detail), laCfg.detail);
-    const laBoth = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 10, auto: true, configOverride: true }] }); }), "opencode-launch");
+    const laBoth = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 10, auto: true, configOverride: true, envUnreadable: false }] }); }), "opencode-launch");
     check("opencode-launch both markers -> both named", laBoth.status === "fail" && /--auto/.test(laBoth.detail) && /OPENCODE_CONFIG/.test(laBoth.detail), laBoth.detail);
+    const laUnv = byId(await run((s) => { s.opencodeLaunch.facts = async () => ({ procs: [{ pid: 11, auto: false, configOverride: false, envUnreadable: true }, { pid: 12, auto: false, configOverride: false, envUnreadable: false }] }); }), "opencode-launch");
+    check("opencode-launch unreadable environ -> fail (not clean), naming the pid", laUnv.status === "fail" && /environ unreadable/.test(laUnv.detail) && /pid 11/.test(laUnv.detail) && !/pid 12/.test(laUnv.detail), laUnv.detail);
     check("opencode-launch facts throwing -> fail with the message", byId(await run((s) => { s.opencodeLaunch.facts = async () => { throw new Error("EPERM: proc scan"); }; }), "opencode-launch").detail === "EPERM: proc scan");
     check("bridge reporting trouble -> fail", byId(await run((s) => { s.bridge.check = async () => ({ ok: false, detail: "tg-bridge failed" }); }), "mcp-bridge").status === "fail");
     check("bridge with no Manager chat -> off", byId(await run((s) => { s.bridge.enabled = false; }), "mcp-bridge").status === "off");
@@ -180,17 +182,21 @@ check("dns-heal fallback active -> detail mentions fallback", /fallback DNS acti
     makeProc(400, ["node", "x.js"], ["OPENCODE_CONFIG=/x"]); // not opencode -> ignored
     makeProc(500, ["opencode-pty", "daemon"]); // wrong binary name -> ignored
     makeProc(600, ["opencode", "run"]); // opencode, no environ -> no markers, no throw
+    makeProc(700, ["opencode", "run"], ["PATH=/usr/bin"]); // environ unreadable -> EACCES
+    chmodSync(join(fake, "700", "environ"), 0o000);
     writeFileSync(join(fake, "notnum"), "junk");
     const facts = await opencodeLaunchFacts(fake);
-    check("scan finds only opencode processes", facts.procs.map((p) => p.pid).join() === "100,200,300,600", facts.procs.map((p) => p.pid).join());
+    check("scan finds only opencode processes", facts.procs.map((p) => p.pid).join() === "100,200,300,600,700", facts.procs.map((p) => p.pid).join());
     const p100 = facts.procs.find((p) => p.pid === 100)!;
-    check("legit serve --service carries no markers", p100.auto === false && p100.configOverride === false);
+    check("legit serve --service carries no markers", p100.auto === false && p100.configOverride === false && p100.envUnreadable === false);
     const p200 = facts.procs.find((p) => p.pid === 200)!;
     check("OPENCODE_CONFIG env is detected", p200.configOverride === true && p200.auto === false);
     const p300 = facts.procs.find((p) => p.pid === 300)!;
     check("--auto in argv is detected", p300.auto === true && p300.configOverride === false);
     const p600 = facts.procs.find((p) => p.pid === 600)!;
-    check("missing environ -> no markers, no throw", p600.auto === false && p600.configOverride === false);
+    check("missing environ -> no markers, no throw", p600.auto === false && p600.configOverride === false && p600.envUnreadable === false);
+    const p700 = facts.procs.find((p) => p.pid === 700)!;
+    check("unreadable environ (EACCES) -> envUnreadable, still listed", p700.envUnreadable === true);
     rmSync(fake, { recursive: true, force: true });
     check("scan of missing root -> empty (no throw)", (await opencodeLaunchFacts(join(fake, "gone"))).procs.length === 0);
   }
