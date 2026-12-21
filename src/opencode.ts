@@ -787,7 +787,7 @@ export function isTransportError(e: any): boolean {
   if (!e) return false;
   if (e.reason === "Transport" || e.cause?.reason === "Transport") return true;
   const msg = `${e.cause?.message ?? ""} ${e.message ?? ""}`;
-  return /fetch failed|ECONNRESET|ECONNREFUSED|EPIPE|EPROTO|ETIMEDOUT|EAI_AGAIN|socket hang up|network .*unreachable|UND_ERR_[A-Z]+/i.test(
+  return /fetch failed|ECONNRESET|ECONNREFUSED|EPIPE|EPROTO|ETIMEDOUT|ENETUNREACH|EAI_AGAIN|socket hang up|network .*unreachable|UND_ERR_[A-Z]+/i.test(
     msg,
   );
 }

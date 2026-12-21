@@ -50,7 +50,10 @@ function main(): void {
   check("ENOTFOUND → false", isTransportError({ message: "getaddrinfo ENOTFOUND nope.example" }) === false);
   check("AbortError → false", isTransportError({ name: "AbortError", message: "This operation was aborted" }) === false);
   check("TypeError → false", isTransportError({ message: "Cannot read properties of undefined" }) === false);
-  check("ENETUNREACH w/o phrase → false", isTransportError({ message: "connect ENETUNREACH 10.0.0.1:80" }) === false);
+  // ENETUNREACH (interface down / VPN flap) is the same blip class as the other
+  // E* errnos above — the reviewer of the DRY refactor flagged the raw-errno form
+  // falling through the phrase-only match.
+  check("ENETUNREACH raw errno → true", isTransportError({ message: "connect ENETUNREACH 10.0.0.1:80" }) === true);
 
   if (failures) {
     console.error(`\n${failures} transport-error classifier test(s) failed`);
