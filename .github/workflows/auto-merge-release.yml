@@ -52,6 +52,18 @@ jobs:
       # current repository. Check out the BASE branch (the pull_request_target
       # security model: never the PR's code).
       - uses: actions/checkout@v4
+      # SECURITY (2027-01-02, after the ProjectDiscovery/nuclei incident in
+      # which an out-of-scope AI agent pushed credential-stealing code into a
+      # signed release pipeline): the job's if-gate above is metadata-only
+      # (actor + head-ref prefix). If the release-please branch were
+      # force-pushed with foreign commits, the chain would still typecheck
+      # and squash-merge them with the owner's admin token. So verify the PR
+      # head's CONTENT before merging: it must be the known no-op over a
+      # release-please version-bump commit. On failure the step stops the
+      # job and the release PR stays open for human review (safe direction).
+      - name: Verify release head is a version bump only
+        run: |
+          bash scripts/verify-release-head.sh "${{ github.event.pull_request.number }}"
       - name: Merge release PR (owner token, admin merge)
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
